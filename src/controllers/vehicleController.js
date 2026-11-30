@@ -346,24 +346,28 @@ const getCachedGeofences = async () => {
 
 const computeLiveVehicles = async () => {
     const ourVehicles = await pool.query(`
-        SELECT v.name, v.traccar_id, v.imei as vehicle_imei, s.current_state, s.last_update
+        SELECT v.id, v.name, v.traccar_id, v.type, v.imei as vehicle_imei, s.current_state, s.last_update
         FROM vehicles v
         LEFT JOIN vehicle_status s ON v.traccar_id = s.vehicle_id
-        WHERE v.type = 'truck'
+        ORDER BY v.id ASC
     `);
 
     if (ourVehicles.rows.length === 0) return [];
 
-    const ids = ourVehicles.rows.map(v => v.traccar_id);
+    const ids = ourVehicles.rows.map(v => v.traccar_id).filter(Boolean);
 
     const [traccarData, gfCache] = await Promise.all([
-        traccarPool.query(`
-            SELECT d.id as traccar_id, d.uniqueid as traccar_imei, d.lastupdate as device_last_update,
-                   p.latitude, p.longitude, p.speed, p.address, p.attributes
-            FROM tc_devices d
-            LEFT JOIN tc_positions p ON p.id = d.positionid
-            WHERE d.id = ANY($1)
-        `, [ids]),
+        ids.length > 0
+            ? traccarPool.query(`
+                SELECT d.id as traccar_id, d.name as traccar_name, d.uniqueid as traccar_imei,
+                       d.status as traccar_status, d.lastupdate as device_last_update,
+                       p.id as position_id, p.protocol, p.devicetime, p.fixtime, p.valid,
+                       p.latitude, p.longitude, p.altitude, p.speed, p.course, p.address, p.attributes
+                FROM tc_devices d
+                LEFT JOIN tc_positions p ON p.id = d.positionid
+                WHERE d.id = ANY($1)
+            `, [ids])
+            : Promise.resolve({ rows: [] }),
         getCachedGeofences(),
     ]);
 
@@ -374,97 +378,182 @@ const computeLiveVehicles = async () => {
 
     const { rows: geofenceRows, loadingCenter, unloadingCenter } = gfCache;
 
-    return ourVehicles.rows
-        .filter(v => {
-            const gps = gpsMap.get(Number(v.traccar_id));
-            if (!gps || gps.latitude == null || gps.longitude == null) return false;
+    return ourVehicles.rows.map(v => {
+        const gps = gpsMap.get(Number(v.traccar_id));
 
-            // Client Rule: Only include trucks currently inside "GPS LIMITs" boundary
-            return isInsideGpsLimits(gps.latitude, gps.longitude, geofenceRows);
-        })
-        .map(v => {
-            const gps = gpsMap.get(Number(v.traccar_id));
+        let distToLoading = 'N/A';
+        let distToUnloading = 'N/A';
+        let ignition = false;
+        let bodyStatus = 'Down';
+        let voltageVal = null;
+        let batteryFuelVal = 'N/A';
+        let io6Val = 0;
+        let io9Val = 0;
+        let input1Val = 'No';
+        let attrs = {};
 
-            let distToLoading = 'N/A';
-            let distToUnloading = 'N/A';
-            let ignition = false;
-            let bodyStatus = 'Down';
-            let voltageVal = null;
-            let batteryFuelVal = 'N/A';
-            let io6Val = 0;
-            let io9Val = 0;
-            let input1Val = 'No';
-            let attrs = {};
-
-            if (gps) {
-                try {
-                    attrs = typeof gps.attributes === 'string' ? JSON.parse(gps.attributes) : (gps.attributes || {});
-                } catch (e) {
-                    attrs = {};
-                }
-
-                ignition = attrs.ignition === true || attrs.ignition === 'true' || attrs.ignition === 1;
-
-                if (attrs.io68 === 1 || attrs.io68 === '1' || attrs.body === 'up' || attrs.tipping === true) {
-                    bodyStatus = 'Up';
-                } else {
-                    bodyStatus = 'Down';
-                }
-
-                io6Val = extractIo6(attrs);
-
-                if (attrs.io9 !== undefined) {
-                    io9Val = Number(attrs.io9);
-                } else if (attrs.adc1 !== undefined) {
-                    io9Val = Number(attrs.adc1);
-                }
-
-                input1Val = formatInput1(attrs);
-                voltageVal = extractVoltage(attrs);
-
-                if (voltageVal !== null) {
-                    batteryFuelVal = `${voltageVal.toFixed(1)} V`;
-                } else if (attrs.batteryLevel !== undefined) {
-                    batteryFuelVal = `${attrs.batteryLevel}%`;
-                } else if (attrs.fuel !== undefined) {
-                    batteryFuelVal = `${attrs.fuel}%`;
-                }
-
-                if (gps.latitude != null && gps.longitude != null) {
-                    if (loadingCenter) {
-                        const m = calculateDistance(gps.latitude, gps.longitude, loadingCenter.latitude, loadingCenter.longitude);
-                        distToLoading = (m / 1000).toFixed(2) + ' km';
-                    }
-                    if (unloadingCenter) {
-                        const m = calculateDistance(gps.latitude, gps.longitude, unloadingCenter.latitude, unloadingCenter.longitude);
-                        distToUnloading = (m / 1000).toFixed(2) + ' km';
-                    }
-                }
+        if (gps) {
+            try {
+                attrs = typeof gps.attributes === 'string' ? JSON.parse(gps.attributes) : (gps.attributes || {});
+            } catch (e) {
+                attrs = {};
             }
 
-            const finalImei = v.vehicle_imei || (gps ? gps.traccar_imei : null) || String(v.traccar_id);
-            const lastUpdate = v.last_update || (gps ? gps.device_last_update : null);
+            ignition = attrs.ignition === true || attrs.ignition === 'true' || attrs.ignition === 1;
 
-            return {
-                ...v,
-                imei: finalImei,
-                lastUpdate,
-                latitude: gps ? gps.latitude : null,
-                longitude: gps ? gps.longitude : null,
-                speed: gps ? Number(gps.speed || 0) : 0,
-                address: gps ? gps.address : 'Location updating...',
-                ignition,
-                bodyStatus,
-                io6: io6Val,
-                io9: io9Val,
-                input1: input1Val,
-                in1: input1Val,
-                voltage: voltageVal,
-                batteryFuel: batteryFuelVal,
-                distToLoading,
-                distToUnloading
-            };
-        });
+            if (attrs.io68 === 1 || attrs.io68 === '1' || attrs.body === 'up' || attrs.tipping === true) {
+                bodyStatus = 'Up';
+            } else {
+                bodyStatus = 'Down';
+            }
+
+            io6Val = extractIo6(attrs);
+
+            if (attrs.io9 !== undefined) {
+                io9Val = Number(attrs.io9);
+            } else if (attrs.adc1 !== undefined) {
+                io9Val = Number(attrs.adc1);
+            }
+
+            input1Val = formatInput1(attrs);
+            voltageVal = extractVoltage(attrs);
+
+            if (voltageVal !== null) {
+                batteryFuelVal = `${voltageVal.toFixed(1)} V`;
+            } else if (attrs.batteryLevel !== undefined) {
+                batteryFuelVal = `${attrs.batteryLevel}%`;
+            } else if (attrs.fuel !== undefined) {
+                batteryFuelVal = `${attrs.fuel}%`;
+            }
+
+            if (gps.latitude != null && gps.longitude != null) {
+                if (loadingCenter) {
+                    const m = calculateDistance(gps.latitude, gps.longitude, loadingCenter.latitude, loadingCenter.longitude);
+                    distToLoading = (m / 1000).toFixed(2) + ' km';
+                }
+                if (unloadingCenter) {
+                    const m = calculateDistance(gps.latitude, gps.longitude, unloadingCenter.latitude, unloadingCenter.longitude);
+                    distToUnloading = (m / 1000).toFixed(2) + ' km';
+                }
+            }
+        }
+
+        const finalImei = v.vehicle_imei || (gps ? gps.traccar_imei : null) || String(v.traccar_id);
+        const lastUpdate = v.last_update || (gps ? gps.device_last_update : null);
+        const insideGpsLimit =
+            gps && gps.latitude != null && gps.longitude != null
+                ? isInsideGpsLimits(gps.latitude, gps.longitude, geofenceRows)
+                : false;
+
+        return {
+            ...v,
+            imei: finalImei,
+            lastUpdate,
+            traccarStatus: gps ? gps.traccar_status : null,
+            protocol: gps ? gps.protocol : null,
+            deviceTime: gps ? gps.devicetime : null,
+            fixTime: gps ? gps.fixtime : null,
+            valid: gps ? gps.valid : null,
+            latitude: gps ? gps.latitude : null,
+            longitude: gps ? gps.longitude : null,
+            altitude: gps ? gps.altitude : null,
+            speed: gps ? Number(gps.speed || 0) : 0,
+            course: gps ? gps.course : null,
+            address: gps ? gps.address : 'Location updating...',
+            ignition,
+            bodyStatus,
+            io6: io6Val,
+            io9: io9Val,
+            input1: input1Val,
+            in1: input1Val,
+            voltage: voltageVal,
+            batteryFuel: batteryFuelVal,
+            distToLoading,
+            distToUnloading,
+            insideGpsLimit,
+            attributes: attrs, // Traccar se aane wale saare attributes yahan bhi milenge
+        };
+    });
+};
+/**
+ * Helper: Devices starting with E or H are loading machines (stationary)
+ * and must display ONLY "Ignition On" or "Ignition Off".
+ */
+const applyLoadingMachineRule = (vehicle) => {
+    if (!vehicle || typeof vehicle !== "object") return vehicle;
+
+    const identifier = String(
+        vehicle.name ||
+        vehicle.vehicleNumber ||
+        vehicle.vehicle_number ||
+        vehicle.deviceName ||
+        vehicle.uniqueId ||
+        ""
+    )
+        .trim()
+        .toUpperCase();
+
+    const isLoadingMachine =
+        identifier.startsWith("E") || identifier.startsWith("H");
+
+    if (!isLoadingMachine) {
+        return {
+            ...vehicle,
+            isLoadingMachine: false,
+        };
+    }
+
+    // Safely resolve ignition boolean from top-level or nested attributes
+    const rawIgnition =
+        vehicle.ignition ??
+        vehicle.ignitionStatus ??
+        vehicle.attributes?.ignition ??
+        vehicle.telemetry?.ignition;
+
+    const isIgnitionOn =
+        rawIgnition === true ||
+        rawIgnition === 1 ||
+        String(rawIgnition).toLowerCase() === "true" ||
+        String(rawIgnition).toLowerCase() === "on" ||
+        String(rawIgnition) === "1";
+
+    const ignitionLabel = isIgnitionOn ? "Ignition On" : "Ignition Off";
+
+    return {
+        ...vehicle,
+        isLoadingMachine: true,
+        ignition: isIgnitionOn,
+        speed: 0,
+        status: ignitionLabel,
+        displayStatus: ignitionLabel,
+        vehicleStatus: ignitionLabel,
+    };
+};
+
+const formatLivePayload = (rawData) => {
+    // Case 1: computeLiveVehicles() returns a direct array of vehicles
+    if (Array.isArray(rawData)) {
+        return rawData.map(applyLoadingMachineRule);
+    }
+
+    // Case 2: computeLiveVehicles() returns an object like { vehicles: [...], ... } or { data: [...] }
+    if (rawData && typeof rawData === "object") {
+        const updated = { ...rawData };
+
+        if (Array.isArray(updated.vehicles)) {
+            updated.vehicles = updated.vehicles.map(applyLoadingMachineRule);
+        }
+        if (Array.isArray(updated.data)) {
+            updated.data = updated.data.map(applyLoadingMachineRule);
+        }
+        if (Array.isArray(updated.rows)) {
+            updated.rows = updated.rows.map(applyLoadingMachineRule);
+        }
+
+        return updated;
+    }
+
+    return rawData;
 };
 
 const getLiveVehicles = async (req, res) => {
@@ -477,10 +566,11 @@ const getLiveVehicles = async (req, res) => {
 
         if (!liveCache.inFlight) {
             liveCache.inFlight = computeLiveVehicles()
-                .then((data) => {
-                    liveCache.data = data;
+                .then((rawData) => {
+                    const formattedData = formatLivePayload(rawData);
+                    liveCache.data = formattedData;
                     liveCache.expiresAt = Date.now() + LIVE_CACHE_TTL_MS;
-                    return data;
+                    return formattedData;
                 })
                 .finally(() => {
                     liveCache.inFlight = null;
