@@ -1184,91 +1184,92 @@ app.get(
   externalRateLimiter,
   async (req, res) => {
     try {
-      const { deviceId = 'all' } = req.query;
+      // const { deviceId = 'all' } = req.query;
 
-      const whereClauses = ['d.positionid IS NOT NULL'];
-      const queryParams = [];
-      let paramIndex = 1;
+      // const whereClauses = ['d.positionid IS NOT NULL'];
+      // const queryParams = [];
+      // let paramIndex = 1;
 
-      if (deviceId && String(deviceId).toLowerCase() !== 'all') {
-        const ids = String(deviceId)
-          .split(',')
-          .map((id) => Number(id.trim()))
-          .filter((id) => Number.isInteger(id) && id > 0);
+      // if (deviceId && String(deviceId).toLowerCase() !== 'all') {
+      //   const ids = String(deviceId)
+      //     .split(',')
+      //     .map((id) => Number(id.trim()))
+      //     .filter((id) => Number.isInteger(id) && id > 0);
 
-        if (ids.length === 0) {
-          return res.status(200).json({
-            count: 0,
-            mode: 'realtime_latest',
-            data: [],
-          });
-        }
+      //   if (ids.length === 0) {
+      //     return res.status(200).json({
+      //       count: 0,
+      //       mode: 'realtime_latest',
+      //       data: [],
+      //     });
+      //   }
 
-        if (ids.length === 1) {
-          whereClauses.push(`d.id = $${paramIndex}`);
-          queryParams.push(ids[0]);
-          paramIndex++;
-        } else {
-          whereClauses.push(`d.id = ANY($${paramIndex}::int[])`);
-          queryParams.push(ids);
-          paramIndex++;
-        }
-      }
+      //   if (ids.length === 1) {
+      //     whereClauses.push(`d.id = $${paramIndex}`);
+      //     queryParams.push(ids[0]);
+      //     paramIndex++;
+      //   } else {
+      //     whereClauses.push(`d.id = ANY($${paramIndex}::int[])`);
+      //     queryParams.push(ids);
+      //     paramIndex++;
+      //   }
+      // }
 
-      const query = `
-        SELECT
-          p.id,
-          d.name AS device_name,
-          d.uniqueid AS device_imei,
-          p.protocol,
-          TO_CHAR(p.servertime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH24:MI:SS') AS servertime_ist,
-          TO_CHAR(p.devicetime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH24:MI:SS') AS devicetime_ist,
-          TO_CHAR(p.fixtime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH12:MI:SS AM') AS fixtime_ist,
-          p.valid,
-          p.latitude,
-          p.longitude,
-          p.altitude,
-          p.speed,
-          p.course,
-          p.address,
-          COALESCE((p.attributes::jsonb)->>'sat', (p.attributes::jsonb)->>'SAT') AS satellites,
-          COALESCE((p.attributes::jsonb)->>'ignition', (p.attributes::jsonb)->>'Ignition') AS ignition,
-          (p.attributes::jsonb)->>'motion' AS motion,
-          (p.attributes::jsonb)->>'power' AS power,
-          (p.attributes::jsonb)->>'battery' AS battery,
-          (p.attributes::jsonb)->>'hdop' AS hdop,
-          (p.attributes::jsonb)->>'pdop' AS pdop,
-          (p.attributes::jsonb)->>'odometer' AS odometer,
-          (p.attributes::jsonb)->>'totalDistance' AS total_distance,
-          (p.attributes::jsonb)->>'hours' AS hours,
-          (p.attributes::jsonb)->>'rssi' AS rssi,
-          (p.attributes::jsonb)->>'event' AS event,
-          (p.attributes::jsonb)->>'priority' AS priority,
-          (p.attributes::jsonb)->>'operator' AS operator,
-          (p.attributes::jsonb)->>'in1' AS input_1,
-          (p.attributes::jsonb)->>'out1' AS output_1,
-          (p.attributes::jsonb)->>'io9' AS io9,
-          COALESCE(
-            (p.attributes::jsonb)->>'io6',
-            (p.attributes::jsonb)->>'IO6',
-            (p.attributes::jsonb)->>'Io6',
-            ((p.attributes::jsonb)->'io6')::text
-          ) AS io6,
-          (p.attributes::jsonb)->>'io69' AS io69,
-          (p.attributes::jsonb)->>'io68' AS io68,
-          (p.attributes::jsonb)->>'io113' AS io113
-        FROM tc_devices d
-        INNER JOIN tc_positions p ON d.positionid = p.id
-        WHERE ${whereClauses.join(' AND ')}
-        ORDER BY d.name ASC;
-      `;
+      // const query = `
+      //   SELECT
+      //     p.id,
+      //     d.name AS device_name,
+      //     d.uniqueid AS device_imei,
+      //     p.protocol,
+      //     TO_CHAR(p.servertime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH24:MI:SS') AS servertime_ist,
+      //     TO_CHAR(p.devicetime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH24:MI:SS') AS devicetime_ist,
+      //     TO_CHAR(p.fixtime + INTERVAL '5 hours 30 minutes', 'YYYY-MM-DD HH12:MI:SS AM') AS fixtime_ist,
+      //     p.valid,
+      //     p.latitude,
+      //     p.longitude,
+      //     p.altitude,
+      //     p.speed,
+      //     p.course,
+      //     p.address,
+      //     COALESCE((p.attributes::jsonb)->>'sat', (p.attributes::jsonb)->>'SAT') AS satellites,
+      //     COALESCE((p.attributes::jsonb)->>'ignition', (p.attributes::jsonb)->>'Ignition') AS ignition,
+      //     (p.attributes::jsonb)->>'motion' AS motion,
+      //     (p.attributes::jsonb)->>'power' AS power,
+      //     (p.attributes::jsonb)->>'battery' AS battery,
+      //     (p.attributes::jsonb)->>'hdop' AS hdop,
+      //     (p.attributes::jsonb)->>'pdop' AS pdop,
+      //     (p.attributes::jsonb)->>'odometer' AS odometer,
+      //     (p.attributes::jsonb)->>'totalDistance' AS total_distance,
+      //     (p.attributes::jsonb)->>'hours' AS hours,
+      //     (p.attributes::jsonb)->>'rssi' AS rssi,
+      //     (p.attributes::jsonb)->>'event' AS event,
+      //     (p.attributes::jsonb)->>'priority' AS priority,
+      //     (p.attributes::jsonb)->>'operator' AS operator,
+      //     (p.attributes::jsonb)->>'in1' AS input_1,
+      //     (p.attributes::jsonb)->>'out1' AS output_1,
+      //     (p.attributes::jsonb)->>'io9' AS io9,
+      //     COALESCE(
+      //       (p.attributes::jsonb)->>'io6',
+      //       (p.attributes::jsonb)->>'IO6',
+      //       (p.attributes::jsonb)->>'Io6',
+      //       ((p.attributes::jsonb)->'io6')::text
+      //     ) AS io6,
+      //     (p.attributes::jsonb)->>'io69' AS io69,
+      //     (p.attributes::jsonb)->>'io68' AS io68,
+      //     (p.attributes::jsonb)->>'io113' AS io113
+      //   FROM tc_devices d
+      //   INNER JOIN tc_positions p ON d.positionid = p.id
+      //   WHERE ${whereClauses.join(' AND ')}
+      //   ORDER BY d.name ASC;
+      // `;
 
-      const result = await traccarPool.query(query, queryParams);
+      // const result = await traccarPool.query(query, queryParams);
 
       return res.status(200).json({
-        count: result.rows.length,
-        mode: 'realtime_latest',
-        data: result.rows || [],
+        data: "Welcome"
+        // count: result.rows.length,
+        // mode: 'realtime_latest',
+        // data: result.rows || [],
       });
     } catch (err) {
       console.error('External Realtime Data Error:', err);

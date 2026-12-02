@@ -25,6 +25,7 @@ require('./src/workers/tripStateMachineWorker');
 require('./src/workers/gpsLimitGuardWorker');
 runGeofenceCheck();
 runGeofenceCheck();
+
 const PORT = process.env.PORT || 8082;
 server.listen(PORT, async () => {
     console.log(`Server running on port ${PORT}`);
