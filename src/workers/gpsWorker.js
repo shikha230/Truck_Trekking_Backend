@@ -7,6 +7,31 @@ let isCycleRunning = false;
  * Automatic Device Sync
  * Traccar DB se devices read karke App DB me batch upsert karta hai
  */
+// const syncTraccarDevices = async () => {
+//     try {
+//         const { rows: traccarDevices } = await traccarPool.query(
+//             "SELECT id, name, uniqueid FROM tc_devices"
+//         );
+//         if (!traccarDevices.length) return;
+
+//         const ids = traccarDevices.map(d => Number(d.id));
+//         const names = traccarDevices.map(d => d.name || `Truck-${d.id}`);
+//         const imeis = traccarDevices.map(d => d.uniqueid || null);
+
+//         await pool.query(`
+//             INSERT INTO vehicles (traccar_id, name, imei, type, status)
+//             SELECT u.id, u.name, u.imei, 'truck', 'idle'
+//             FROM UNNEST($1::int[], $2::text[], $3::text[]) AS u(id, name, imei)
+//             ON CONFLICT (traccar_id) DO UPDATE SET
+//                 name = EXCLUDED.name,
+//                 imei = COALESCE(EXCLUDED.imei, vehicles.imei)
+//         `, [ids, names, imeis]);
+//     } catch (err) {
+//         console.error("⚠️ Device Auto-Sync Error:", err.message);
+//     }
+// };
+
+
 const syncTraccarDevices = async () => {
     try {
         const { rows: traccarDevices } = await traccarPool.query(
@@ -20,17 +45,16 @@ const syncTraccarDevices = async () => {
 
         await pool.query(`
             INSERT INTO vehicles (traccar_id, name, imei, type, status)
-            SELECT u.id, u.name, u.imei, 'truck', 'idle'
+            SELECT DISTINCT ON (u.imei) u.id, u.name, u.imei, 'truck', 'idle'
             FROM UNNEST($1::int[], $2::text[], $3::text[]) AS u(id, name, imei)
-            ON CONFLICT (traccar_id) DO UPDATE SET
-                name = EXCLUDED.name,
-                imei = COALESCE(EXCLUDED.imei, vehicles.imei)
+            WHERE u.imei IS NOT NULL
+            ORDER BY u.imei, u.id
+            ON CONFLICT DO NOTHING
         `, [ids, names, imeis]);
     } catch (err) {
         console.error("⚠️ Device Auto-Sync Error:", err.message);
     }
 };
-
 const upsertVehicleStatuses = async (rows) => {
     if (!rows.length) return;
 
