@@ -980,9 +980,11 @@ const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const { pool, traccarPool } = require('./config/db');
 
-// app.use(cors());
-// app.use(express.json());
+app.use(cors());
+app.use(express.json());
 
+
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/vehicles', vehicleRoutes);
 app.use('/api/trips', tripRoutes);
@@ -2411,10 +2413,6 @@ const ExcelJS = require('exceljs');
 // module.exports = app;
 
 
-
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 app.use((req, res, next) => {
   const start = process.hrtime.bigint();
