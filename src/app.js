@@ -3243,6 +3243,7 @@ function findNearestMachine(lat, lon, startMs, endMs, machinesMap, radiusM = 150
   let best = null;
   let bestDwell = 0;
 
+  // 1. Pehle dwell time (>= minDwellSec) aur radiusM ke andar sabse zyada rukne wali machine dhoondhein
   for (const [mName, mPts] of machinesMap.entries()) {
     let dwell = 0;
     for (let i = 0; i < mPts.length; i++) {
@@ -3259,22 +3260,36 @@ function findNearestMachine(lat, lon, startMs, endMs, machinesMap, radiusM = 150
       best = mName;
     }
   }
+  if (best) return best;
 
-  if (!best) {
-    let minD = Infinity;
-    for (const [mName, mPts] of machinesMap.entries()) {
-      for (const pt of mPts) {
-        if (Math.abs(pt.timeMs - startMs) <= 900000) {
-          const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
-          if (d <= 250 && d < minD) {
-            minD = d;
-            best = mName;
-          }
+  // 2. Agar dwell match na ho, to ±30 min window mein sabse kareeb (nearest) machine lein (bina radius limit ke)
+  let minDTimeWindow = Infinity;
+  for (const [mName, mPts] of machinesMap.entries()) {
+    for (const pt of mPts) {
+      if (Math.abs(pt.timeMs - startMs) <= 1800000) {
+        const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
+        if (d < minDTimeWindow) {
+          minDTimeWindow = d;
+          best = mName;
         }
       }
     }
   }
-  return best || 'Unknown';
+  if (best) return best;
+
+  // 3. Agar time window mein bhi koi point na ho, to poore map mein nearest machine assign karein
+  let minDOverall = Infinity;
+  for (const [mName, mPts] of machinesMap.entries()) {
+    for (const pt of mPts) {
+      const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
+      if (d < minDOverall) {
+        minDOverall = d;
+        best = mName;
+      }
+    }
+  }
+
+  return best || 'Not Specify';
 }
 
 function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences, opts = {}) {
