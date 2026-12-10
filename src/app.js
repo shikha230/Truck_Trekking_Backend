@@ -3696,4 +3696,398 @@ app.get('/api/trips/report', async (req, res) => {
   }
 });
 
+
+// Dedicated Trip Processor API for GeneralTripProcessor UI
+const TRIP_PROCESS_EARTH_RADIUS_M = 6371000.0;
+
+const tripProcessHaversineM = (lat1, lon1, lat2, lon2) => {
+  const p = Math.PI / 180.0;
+  const a =
+    Math.sin(((lat2 - lat1) * p) / 2.0) ** 2 +
+    Math.cos(lat1 * p) *
+      Math.cos(lat2 * p) *
+      Math.sin(((lon2 - lon1) * p) / 2.0) ** 2;
+  const clamped = Math.min(1.0, Math.max(0.0, a));
+  return (
+    TRIP_PROCESS_EARTH_RADIUS_M *
+    2.0 *
+    Math.atan2(Math.sqrt(clamped), Math.sqrt(1.0 - clamped))
+  );
+};
+
+// Parse Traccar geofence area ("POLYGON ((lon lat, ...))" or "CIRCLE (lat lon, radius)")
+function parseGeofenceArea(areaStr) {
+  const raw = String(areaStr || '').trim();
+  if (!raw) return null;
+
+  const circleMatch = raw.match(
+    /CIRCLE\s*\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)/i
+  );
+  if (circleMatch) {
+    return {
+      type: 'circle',
+      lat: Number(circleMatch[1]),
+      lon: Number(circleMatch[2]),
+      radiusM: Number(circleMatch[3]),
+    };
+  }
+
+  // Handle LINESTRING (lat lon, lat lon, ...) used as closed polygon zones
+  const lineMatch = raw.match(/LINESTRING\s*\(\s*([^)]+)\s*\)/i);
+  if (lineMatch) {
+    const coords = lineMatch[1]
+      .split(',')
+      .map((pair) => pair.trim().split(/\s+/))
+      .map(([a, b]) => [Number(a), Number(b)])
+      .filter(([a, b]) => !Number.isNaN(a) && !Number.isNaN(b))
+      // Convert [lat, lon] -> [lon, lat] when first number is latitude (~15-35) and second is longitude (~70-95)
+      .map(([a, b]) => (Math.abs(a) < 40 && Math.abs(b) > 60 ? [b, a] : [a, b]));
+
+    if (coords.length >= 3) {
+      return { type: 'polygon', coords };
+    }
+  }
+
+  const polyMatch = raw.match(/POLYGON\s*\(\s*\(([^)]+)\)\s*\)/i);
+  if (polyMatch) {
+    const coords = polyMatch[1]
+      .split(',')
+      .map((pair) => pair.trim().split(/\s+/))
+      .map(([lon, lat]) => [Number(lon), Number(lat)])
+      .filter(([lon, lat]) => !Number.isNaN(lon) && !Number.isNaN(lat));
+
+    if (coords.length >= 3) {
+      return { type: 'polygon', coords };
+    }
+  }
+
+  return null;
+}
+
+function isPointInPolygon(lat, lon, polyCoords) {
+  let inside = false;
+  for (let i = 0, j = polyCoords.length - 1; i < polyCoords.length; j = i++) {
+    const xi = polyCoords[i][0];
+    const yi = polyCoords[i][1];
+    const xj = polyCoords[j][0];
+    const yj = polyCoords[j][1];
+
+    const intersect =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function resolveTripDestination(
+  trip,
+  parsedGeofences,
+  truckPts = [],
+  fallbackBufferM = 150
+) {
+  const destGeofences = (parsedGeofences || []).filter((gf) => {
+    const n = String(gf.name || '').trim().toLowerCase();
+    return n && !n.includes('gps limit') && !n.includes('boundary');
+  });
+console.log('Trip end:', trip.endLat, trip.endLon, 'Geofences:', destGeofences.map(g => g.name));
+  if (!destGeofences.length) {
+    return 'Not Specified';
+  }
+
+  // Check trip end point, nearby points around trip end, and points along the trip
+  const candidates = [];
+  if (
+    !Number.isNaN(Number(trip.endLat)) &&
+    !Number.isNaN(Number(trip.endLon))
+  ) {
+    candidates.push({ lat: Number(trip.endLat), lon: Number(trip.endLon) });
+  }
+  for (let i = truckPts.length - 1; i >= Math.max(0, truckPts.length - 10); i--) {
+    if (
+      !Number.isNaN(Number(truckPts[i].latitude)) &&
+      !Number.isNaN(Number(truckPts[i].longitude))
+    ) {
+      candidates.push({
+        lat: Number(truckPts[i].latitude),
+        lon: Number(truckPts[i].longitude),
+      });
+    }
+  }
+
+  for (const pt of candidates) {
+    for (const gf of destGeofences) {
+      if (gf.type === 'polygon' && isPointInPolygon(pt.lat, pt.lon, gf.coords)) {
+        return gf.name;
+      }
+      if (gf.type === 'circle') {
+        const d = tripProcessHaversineM(pt.lat, pt.lon, gf.lat, gf.lon);
+        if (d <= gf.radiusM) return gf.name;
+      }
+    }
+  }
+
+  // Fallback: nearest geofence vertex/center within fallbackBufferM of trip end
+  if (candidates.length > 0) {
+    const endPt = candidates[0];
+    let bestName = null;
+    let bestDist = Infinity;
+
+    for (const gf of destGeofences) {
+      if (gf.type === 'circle') {
+        const d = tripProcessHaversineM(endPt.lat, endPt.lon, gf.lat, gf.lon);
+        if (d <= gf.radiusM + fallbackBufferM && d < bestDist) {
+          bestDist = d;
+          bestName = gf.name;
+        }
+      } else if (gf.type === 'polygon' && Array.isArray(gf.coords)) {
+        for (const [lon, lat] of gf.coords) {
+          const d = tripProcessHaversineM(endPt.lat, endPt.lon, lat, lon);
+          if (d <= fallbackBufferM && d < bestDist) {
+            bestDist = d;
+            bestName = gf.name;
+          }
+        }
+      }
+    }
+    if (bestName) return bestName;
+  }
+
+  return 'Not Specified';
+}
+
+// Ray-casting point-in-polygon check ([lon, lat] vertices)
+function isPointInPolygon(lat, lon, polyCoords) {
+  let inside = false;
+  for (let i = 0, j = polyCoords.length - 1; i < polyCoords.length; j = i++) {
+    const xi = polyCoords[i][0];
+    const yi = polyCoords[i][1];
+    const xj = polyCoords[j][0];
+    const yj = polyCoords[j][1];
+
+    const intersect =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+
+// Dedicated Trip Processor API for GeneralTripProcessor UI
+app.post('/api/trips/process', async (req, res) => {
+  try {
+    const {
+      deviceIds = [],
+      startDate,
+      endDate,
+      loadingLat = 22.32115,
+      loadingLon = 82.65352,
+      boundaryCoords = [],
+      minDistanceMeters = 300,
+      minVDistanceMeters = 500,
+      io6LoadDelta = 200,
+      io6UnloadDelta = -200,
+      io9LoadDelta = 500,
+      io9UnloadDelta = -500,
+    } = req.body || {};
+
+    if (!startDate || !endDate) {
+      return res.status(400).json({
+        success: false,
+        error: 'startDate and endDate are required.',
+      });
+    }
+
+    const isAll =
+      deviceIds === 'all' ||
+      (Array.isArray(deviceIds) && deviceIds.includes('all'));
+
+    const selectedIdSet = new Set(
+      Array.isArray(deviceIds)
+        ? deviceIds.map((id) => String(id).trim()).filter(Boolean)
+        : String(deviceIds || '')
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+    );
+
+    if (!isAll && selectedIdSet.size === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please select at least one vehicle.',
+      });
+    }
+
+    // 1. Fetch devices so Excavators & Loaders are always available for nearest-machine matching
+    const devicesRes = await pool.query(
+      `SELECT id, name, uniqueid FROM tc_devices ORDER BY name ASC`
+    );
+    const allDevices = devicesRes.rows || [];
+
+    const isMachineDevice = (name) => {
+      const s = String(name || '').trim().toUpperCase();
+      return (
+        s.startsWith('EXCV') ||
+        s.startsWith('EXC') ||
+        s.startsWith('EX') ||
+        s.startsWith('PL') ||
+        s.startsWith('PAYLOADER') ||
+        s.startsWith('LOADER') ||
+        s.startsWith('E') ||
+        s.startsWith('H') ||
+        s.startsWith('P')
+      );
+    };
+
+    const targetDeviceIds = isAll
+      ? allDevices.map((d) => Number(d.id))
+      : allDevices
+          .filter((d) => selectedIdSet.has(String(d.id)) || isMachineDevice(d.name))
+          .map((d) => Number(d.id));
+
+    const selectedVehicleNames = new Set(
+      allDevices
+        .filter((d) => selectedIdSet.has(String(d.id)))
+        .map((d) => String(d.name || '').trim())
+    );
+
+    // 2. Convert IST input strings to UTC timestamps for Traccar fixtime
+    const parseIstToUtcStr = (dtStr) => {
+      const clean = String(dtStr).trim().replace('T', ' ');
+      const withSec = clean.length === 16 ? `${clean}:00` : clean;
+      const ms = new Date(`${withSec}+05:30`).getTime();
+      if (Number.isNaN(ms)) return null;
+      return new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
+    };
+
+    const startUtc = parseIstToUtcStr(startDate);
+    const endUtc = parseIstToUtcStr(endDate);
+    if (!startUtc || !endUtc) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid startDate or endDate format.',
+      });
+    }
+
+    // 3. Query positions for selected trucks + all excavators/loaders
+    const posRes = await pool.query(
+      `SELECT p.deviceid, d.name AS device_name, p.fixtime, p.latitude, p.longitude, p.attributes
+       FROM tc_positions p
+       INNER JOIN tc_devices d ON d.id = p.deviceid
+       WHERE p.deviceid = ANY($1::int[])
+         AND p.fixtime >= $2::timestamp
+         AND p.fixtime <= $3::timestamp
+       ORDER BY p.deviceid ASC, p.fixtime ASC`,
+      [targetDeviceIds, startUtc, endUtc]
+    );
+
+    const records = (posRes.rows || []).map((r) => {
+      let attrs = {};
+      try {
+        attrs =
+          typeof r.attributes === 'string'
+            ? JSON.parse(r.attributes)
+            : r.attributes || {};
+      } catch {
+        attrs = {};
+      }
+      return {
+        deviceId: r.deviceid,
+        vehicle: String(r.device_name || '').trim(),
+        timeMs: new Date(r.fixtime).getTime(),
+        latitude: Number(r.latitude),
+        longitude: Number(r.longitude),
+        io6: attrs.io6 !== undefined ? Number(attrs.io6) : null,
+        io9: attrs.io9 !== undefined ? Number(attrs.io9) : null,
+      };
+    });
+
+    // 4. Fetch geofences for destination mapping
+    let geofences = [];
+    try {
+      const geoRes = await pool.query(`SELECT id, name, area FROM tc_geofences`);
+      geofences = geoRes.rows || [];
+    } catch {
+      geofences = [];
+    }
+
+    // 5. Run smart trip computation
+    const parsedBoundary =
+      Array.isArray(boundaryCoords) && boundaryCoords.length >= 2
+        ? boundaryCoords
+        : undefined;
+
+    const allComputedTrips = computeSmartTrips(records, geofences, {
+      minDistanceMeters: Number(minDistanceMeters) || 300,
+      minVDistanceMeters: Number(minVDistanceMeters) || 500,
+      io6LoadDelta: Number(io6LoadDelta) || 200,
+      io6UnloadDelta: Number(io6UnloadDelta) || -200,
+      io9LoadDelta: Number(io9LoadDelta) || 500,
+      io9UnloadDelta: Number(io9UnloadDelta) || -500,
+      loadingLat: Number(loadingLat),
+      loadingLon: Number(loadingLon),
+      boundaryCoords: parsedBoundary,
+    });
+console.log('RAW GEOFENCES FROM DB:', geofences);
+    // 6. Resolve destination from tc_geofences
+    const parsedGeofences = (geofences || [])
+      .map((g) => {
+
+        const parsed = parseGeofenceArea(g.area);
+        return parsed ? { ...parsed, name: String(g.name || '').trim() } : null;
+      })
+      .filter((g) => g && g.name);
+
+    const ptsByVehicle = new Map();
+    for (const r of records) {
+      if (!r.vehicle) continue;
+      if (!ptsByVehicle.has(r.vehicle)) ptsByVehicle.set(r.vehicle, []);
+      ptsByVehicle.get(r.vehicle).push(r);
+    }
+
+    const tripsWithDestination = (allComputedTrips || []).map((t) => {
+      if (t.destination && t.destination !== 'Not Specified') {
+        return t;
+      }
+      const vPts = ptsByVehicle.get(t.vehicle) || [];
+      return {
+        ...t,
+        destination: resolveTripDestination(t, parsedGeofences, vPts),
+      };
+    });
+
+    // 7. Filter final trips to selected vehicles & re-number cleanly
+    const finalTrips = (
+      isAll
+        ? tripsWithDestination
+        : tripsWithDestination.filter((t) =>
+            selectedVehicleNames.has(String(t.vehicle || '').trim())
+          )
+    ).map((t, idx) => ({
+      ...t,
+      tripNo: idx + 1,
+    }));
+
+    const selectedRecordCount = isAll
+      ? records.length
+      : records.filter((r) => selectedVehicleNames.has(r.vehicle)).length;
+
+    return res.json({
+      success: true,
+      startDate: String(startDate).replace('T', ' '),
+      endDate: String(endDate).replace('T', ' '),
+      totalRecords: selectedRecordCount,
+      geofencesCount: parsedGeofences.length,
+      sampleGeofenceNames: parsedGeofences.map((g) => g.name).slice(0, 10),
+      trips: finalTrips,
+    });
+  } catch (err) {
+    console.error('Error in /api/trips/process:', err);
+    return res.status(500).json({
+      success: false,
+      error: err.message || 'Internal server error while processing trips.',
+    });
+  }
+});
 module.exports = app;
