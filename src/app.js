@@ -2868,9 +2868,7 @@ const TRIP_DEFAULT_BOUNDARY_COORDS = [
   [82.6723354107381, 22.32273379500245],
   [82.67386992698972, 22.32265539251172],
 ];
-
 const TRIP_DISTANCE_SLABS = [
-  { label: '0 to 1 Km', min: 0, max: 1 },
   { label: '1 to 2 Km', min: 1, max: 2 },
   { label: '2 to 3 Km', min: 2, max: 3 },
   { label: '3 to 4 Km', min: 3, max: 4 },
@@ -2888,6 +2886,30 @@ const TRIP_DISTANCE_SLABS = [
   { label: 'More Than 15 Km', min: 15, max: Infinity },
 ];
 
+const tripGetSlab = (km) => {
+  const val = Number(km) || 0;
+  if (val < 2) return '1 to 2 Km';
+  for (const s of TRIP_DISTANCE_SLABS) {
+    if (val >= s.min && val < s.max) return s.label;
+  }
+  return 'More Than 15 Km';
+};
+
+// ring vertices are [lon, lat]
+const tripPointInPoly = (lat, lon, ring) => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0]; // lon
+    const yi = ring[i][1]; // lat
+    const xj = ring[j][0]; // lon
+    const yj = ring[j][1]; // lat
+    const hit =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (hit) inside = !inside;
+  }
+  return inside;
+};
 const TRIP_DESTINATIONS = [
   'RVR TRS',
   'TRS2 (Phoenix)',
@@ -3059,13 +3081,6 @@ const tripGetCategory = (name) => {
   return 'OTHER';
 };
 
-const tripGetSlab = (km) => {
-  for (const s of TRIP_DISTANCE_SLABS) {
-    if (km >= s.min && km < s.max) return s.label;
-  }
-  return 'More Than 15 Km';
-};
-
 const tripNormalizeDest = (raw) => {
   const c = String(raw || '').trim().toLowerCase();
   if (!c) return 'Not Specified';
@@ -3076,19 +3091,6 @@ const tripNormalizeDest = (raw) => {
   if (c.includes('nk-1') || c.includes('nk1')) return 'Siding (NK-1)';
   if (c.includes('nk-2') || c.includes('nk2')) return 'Siding NK-2';
   return 'Not Specified';
-};
-
-const tripPointInPoly = (lat, lon, ring) => {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0];
-    const yi = ring[i][1];
-    const xj = ring[j][0];
-    const yj = ring[j][1];
-    const hit = yi > lon !== yj > lon && lat < ((xj - xi) * (lon - yi)) / (yj - yi + 1e-12) + xi;
-    if (hit) inside = !inside;
-  }
-  return inside;
 };
 
 const tripInGeofence = (lat, lon, areaWkt, bufferM = 150) => {
