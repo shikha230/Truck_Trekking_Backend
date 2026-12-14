@@ -3072,13 +3072,29 @@ const tripIsExcluded = (name) => {
 const tripGetCategory = (name) => {
   const s = String(name || '').trim().toUpperCase();
   if (!s) return 'OTHER';
-  if (s.startsWith('EXCV') || s.startsWith('EXC')) return 'EXCAVATOR';
-  if (s.startsWith('PL') || s.startsWith('PAYLOADER')) return 'LOADER';
+  if (s.startsWith('TS')) return 'TS';
+  if (s.startsWith('EXC') || s.startsWith('EXCV') || s.startsWith('EX') || s.startsWith('E')) {
+    return 'EXC';
+  }
+  if (
+    s.startsWith('LOD') ||
+    s.startsWith('LOADER') ||
+    s.startsWith('PAYLOADER') ||
+    s.startsWith('PL') ||
+    s.startsWith('L') ||
+    s.startsWith('H') ||
+    s.startsWith('P')
+  ) {
+    return 'LOD';
+  }
   if (s.startsWith('D') || s.startsWith('K')) return 'DK';
   if (s.startsWith('V') || s.startsWith('VOLVO')) return 'V';
-  if (s.startsWith('E')) return 'EXCAVATOR';
-  if (s.startsWith('H') || s.startsWith('P')) return 'LOADER';
   return 'OTHER';
+};
+
+const isMachineDevice = (name) => {
+  const cat = tripGetCategory(name);
+  return cat === 'EXC' || cat === 'LOD';
 };
 
 const tripNormalizeDest = (raw) => {
@@ -3369,28 +3385,28 @@ function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences
         );
       }
 
-      if (cat === 'DK' && pathDist >= minDistDK) {
-        found.push({
-          vehicle: veh,
-          category: 'DK',
-          machineName: active.machineName,
-          destination: 'Not Specified',
-          startTime: tripFormatIst(pts[sIdx].timeMs),
-          startLat: pts[sIdx].latitude,
-          startLon: pts[sIdx].longitude,
-          startIo6: pts[sIdx].io6,
-          startIo9: pts[sIdx].io9,
-          endTime: tripFormatIst(curr.timeMs),
-          endLat: curr.latitude,
-          endLon: curr.longitude,
-          endIo6: curr.io6,
-          endIo9: curr.io9,
-          pathDistM: Number(pathDist.toFixed(1)),
-          leadKm: Number((pathDist / 1000.0).toFixed(2)),
-          durationMin: Number(((curr.timeMs - pts[sIdx].timeMs) / 60000.0).toFixed(1)),
-          mode: useIo6 ? 'io6_dk' : 'io9_dk',
-        });
-      } else if (cat === 'V' && pathDist >= minDistV) {
+     if ((cat === 'DK' || cat === 'TS') && pathDist >= minDistDK) {
+  found.push({
+    vehicle: veh,
+    category: cat, // 'DK' or 'TS'
+    machineName: active.machineName,
+    destination: 'Not Specified',
+    startTime: tripFormatIst(pts[sIdx].timeMs),
+    startLat: pts[sIdx].latitude,
+    startLon: pts[sIdx].longitude,
+    startIo6: pts[sIdx].io6,
+    startIo9: pts[sIdx].io9,
+    endTime: tripFormatIst(curr.timeMs),
+    endLat: curr.latitude,
+    endLon: curr.longitude,
+    endIo6: curr.io6,
+    endIo9: curr.io9,
+    pathDistM: Number(pathDist.toFixed(1)),
+    leadKm: Number((pathDist / 1000.0).toFixed(2)),
+    durationMin: Number(((curr.timeMs - pts[sIdx].timeMs) / 60000.0).toFixed(1)),
+    mode: useIo6 ? 'io6_dk' : 'io9_dk',
+  });
+} else if (cat === 'V' && pathDist >= minDistV) {
         let dest = 'Not Specified';
         for (const gf of geofences) {
           if (tripInGeofence(curr.latitude, curr.longitude, gf.area)) {
@@ -3442,8 +3458,8 @@ function computeSmartTrips(allPos, geofences = [], opts = {}) {
   for (const [name, pts] of grouped.entries()) {
     const sorted = [...pts].sort((a, b) => a.timeMs - b.timeMs);
     const cat = tripGetCategory(name);
-    if (cat === 'EXCAVATOR') excavators.set(name, sorted);
-    else if (cat === 'LOADER') loaders.set(name, sorted);
+    if (cat === 'EXC') excavators.set(name, sorted);
+    else if (cat === 'LOD') loaders.set(name, sorted);
   }
 
   const trips = [];
@@ -3451,12 +3467,12 @@ function computeSmartTrips(allPos, geofences = [], opts = {}) {
 
   for (const [veh, rawPts] of grouped.entries()) {
     const cat = tripGetCategory(veh);
-    if (cat !== 'DK' && cat !== 'V') continue;
+    if (cat !== 'DK' && cat !== 'TS' && cat !== 'V') continue;
 
     const vehTrips = computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences, opts);
     for (const t of vehTrips) {
       tripNo += 1;
-      trips.push({ ...t, tripNo });
+      trips.push({ ...t, category: t.category || cat, tripNo });
     }
   }
 
@@ -3499,26 +3515,82 @@ function addTripMatrixSheet(wb, name, firstCol, startDate, endDate, rowsArr, col
     col.width = 16;
   });
 }
-
 async function buildFourSheetExcel(trips, win, allRecords = []) {
   const wb = new ExcelJS.Workbook();
   const slabs = TRIP_DISTANCE_SLABS.map((s) => s.label);
-  const dk = trips.filter((t) => t.category === 'DK');
-  const v = trips.filter((t) => t.category === 'V');
+
+  const dkTrips = trips.filter((t) => t.category === 'DK');
+  const tsTrips = trips.filter((t) => t.category === 'TS');
+  const vTrips = trips.filter((t) => t.category === 'V');
+
+  // D&K + TS vehicles for the primary truck sheet; if client wants TS separated or grouped,
+  // both activeDK and activeTS are preserved cleanly in order
+  const dkAndTsTrips = [...dkTrips, ...tsTrips];
 
   const activeDK = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'DK').map((r) => r.vehicle);
-  const activeExc = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'EXCAVATOR').map((r) => r.vehicle);
+  const activeTS = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'TS').map((r) => r.vehicle);
+  const activeExc = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'EXC').map((r) => r.vehicle);
+  const activeLod = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'LOD').map((r) => r.vehicle);
   const activeV = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'V').map((r) => r.vehicle);
-  const activeLoaders = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'LOADER').map((r) => r.vehicle);
 
-  addTripMatrixSheet(wb, 'For D and K', 'Truck No', win.startDate, win.endDate, [...activeDK, ...dk.map((t) => t.vehicle)], slabs, (t) => t.vehicle, (t) => tripGetSlab(t.leadKm), dk);
-  addTripMatrixSheet(wb, 'Excavator Wise', 'Excavator', win.startDate, win.endDate, [...activeExc, ...dk.map((t) => t.machineName)], slabs, (t) => t.machineName, (t) => tripGetSlab(t.leadKm), dk);
-  addTripMatrixSheet(wb, 'For V', 'Truck No', win.startDate, win.endDate, [...activeV, ...v.map((t) => t.vehicle)], slabs, (t) => t.vehicle, (t) => tripGetSlab(t.leadKm), v);
-  addTripMatrixSheet(wb, 'Loader Wise', 'Loader', win.startDate, win.endDate, [...activeLoaders, ...v.map((t) => t.machineName)], TRIP_DESTINATIONS, (t) => t.machineName, (t) => t.destination || 'Not Specified', v);
+  // Tab 1: For D and K (includes D&K and TS trucks as assigned)
+  addTripMatrixSheet(
+    wb,
+    'For D and K',
+    'Truck No',
+    win.startDate,
+    win.endDate,
+    [...activeDK, ...activeTS, ...dkAndTsTrips.map((t) => t.vehicle)],
+    slabs,
+    (t) => t.vehicle,
+    (t) => tripGetSlab(t.leadKm),
+    dkAndTsTrips
+  );
+
+  // Tab 2: Excavator Wise (EXC)
+  addTripMatrixSheet(
+    wb,
+    'Excavator Wise',
+    'Excavator',
+    win.startDate,
+    win.endDate,
+    [...activeExc, ...dkAndTsTrips.map((t) => t.machineName)],
+    slabs,
+    (t) => t.machineName,
+    (t) => tripGetSlab(t.leadKm),
+    dkAndTsTrips
+  );
+
+  // Tab 3: For V
+  addTripMatrixSheet(
+    wb,
+    'For V',
+    'Truck No',
+    win.startDate,
+    win.endDate,
+    [...activeV, ...vTrips.map((t) => t.vehicle)],
+    slabs,
+    (t) => t.vehicle,
+    (t) => tripGetSlab(t.leadKm),
+    vTrips
+  );
+
+  // Tab 4: Loader Wise (LOD)
+  addTripMatrixSheet(
+    wb,
+    'Loader Wise',
+    'Loader',
+    win.startDate,
+    win.endDate,
+    [...activeLod, ...vTrips.map((t) => t.machineName)],
+    TRIP_DESTINATIONS,
+    (t) => t.machineName,
+    (t) => t.destination || 'Not Specified',
+    vTrips
+  );
 
   return wb;
 }
-
 app.get('/api/trips/report', async (req, res) => {
   try {
     const {
