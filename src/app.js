@@ -2970,8 +2970,9 @@ function parseFlexibleDateTime(rawDate, rawTime, fallbackTime = '06:00:00') {
   let dateStr = String(rawDate).trim();
 
   const inlineMatch = dateStr.match(
-    /^(\d{1,2}[\/-]\d{1,2}[\/-]\d{4}|\d{4}-\d{2}-\d{2})\s+(?:time\s*)?(.+)$/i
+    /^(\d{1,2}[\/-]\d{1,2}[\/-]\d{4}|\d{4}-\d{2}-\d{2})[\sT]+(?:time\s*)?(.+)$/i
   );
+
   if (inlineMatch && !rawTime) {
     dateStr = inlineMatch[1];
     rawTime = inlineMatch[2];
