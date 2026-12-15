@@ -3774,6 +3774,24 @@ app.get('/api/trips/report', async (req, res) => {
         io9UnloadDelta: Number(req.query.io9UnloadDelta) || -500,
       });
     }
+function dedupeCloseTrips(trips, minGapMs = 10 * 60 * 1000) {
+  const sorted = [...trips].sort((a, b) => (a._startMs || 0) - (b._startMs || 0));
+  const kept = [];
+
+  for (const t of sorted) {
+    const startMs = t._startMs ?? new Date(t.startTime).getTime();
+    const endMs = t._endMs ?? new Date(t.endTime).getTime();
+    const isDuplicate = kept.some((k) => {
+      if (k.vehicle !== t.vehicle) return false;
+      const kStart = k._startMs ?? new Date(k.startTime).getTime();
+      const kEnd = k._endMs ?? new Date(k.endTime).getTime();
+      return startMs <= kEnd + minGapMs && endMs >= kStart - minGapMs;
+    });
+    if (!isDuplicate) kept.push(t);
+  }
+
+  return kept;
+}
 
  const parsedGeofences = geofences
       .map((g) => {
@@ -3783,7 +3801,8 @@ app.get('/api/trips/report', async (req, res) => {
       .filter((g) => g && g.name);
 
     // --- YAHAN PAR LAGANA HAI ---
-    const windowedRawTrips = rawTrips.filter((t) => isTripInsideWindow(t, win));
+    const dedupedRawTrips = dedupeCloseTrips(rawTrips);
+    const windowedRawTrips = dedupedRawTrips.filter((t) => isTripInsideWindow(t, win));
 
     // Ab exact window trips par slab rules + overall top-up lagayein (koi bhi trip baad mein cut nahi hoga)
     const adjustedTrips = applyClientLeadAndSlabRules(windowedRawTrips);
