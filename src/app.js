@@ -3881,8 +3881,11 @@ app.post('/api/trips/process', async (req, res) => {
       return res.status(400).json({ success: false, error: 'startDate and endDate are required.' });
     }
 
-    const parsedStart = parseFlexibleDateTime(startDate, null, '06:00:00');
-    const parsedEnd = parseFlexibleDateTime(endDate, null, '06:00:00');
+    const cleanStart = String(startDate).replace('T', ' ').trim();
+    const cleanEnd = String(endDate).replace('T', ' ').trim();
+
+    const parsedStart = parseFlexibleDateTime(cleanStart, null, '06:00:00');
+    const parsedEnd = parseFlexibleDateTime(cleanEnd, null, '06:00:00');
     const win = getSixAmToSixAmIstWindow({ startDate: parsedStart, endDate: parsedEnd });
     const dbReader = typeof traccarPool !== 'undefined' && traccarPool ? traccarPool : pool;
 
@@ -3905,7 +3908,7 @@ app.post('/api/trips/process', async (req, res) => {
       dbReader.query('SELECT id, name, area FROM tc_geofences').then((r) => r.rows || []).catch(() => []),
     ]);
 
-    const finalTrips = computeSmartTrips(records, geofences, {
+    const rawSmartTrips = computeSmartTrips(records, geofences, {
       minDistanceMeters: Number(minDistanceMeters) || 300,
       minVDistanceMeters: Number(minVDistanceMeters) || 500,
       io6LoadDelta: Number(io6LoadDelta) || 200,
@@ -3915,7 +3918,11 @@ app.post('/api/trips/process', async (req, res) => {
       loadingLat: Number(loadingLat),
       loadingLon: Number(loadingLon),
       boundaryCoords: Array.isArray(boundaryCoords) && boundaryCoords.length >= 2 ? boundaryCoords : undefined,
-    })
+    });
+
+    const dedupedTrips = typeof dedupeCloseTrips === 'function' ? dedupeCloseTrips(rawSmartTrips) : rawSmartTrips;
+
+    const finalTrips = dedupedTrips
       .filter((t) => isTripInsideWindow(t, win))
       .filter((t) => isAll || selectedIdSet.has(String(t.deviceId || '')))
       .map((t, idx) => ({ ...t, tripNo: idx + 1 }));
@@ -3932,5 +3939,6 @@ app.post('/api/trips/process', async (req, res) => {
     return res.status(500).json({ success: false, error: err.message || 'Internal server error' });
   }
 });
+
 
 module.exports = app;
