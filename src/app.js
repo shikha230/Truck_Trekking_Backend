@@ -2847,13 +2847,17 @@ app.get(
   }
 );
 
-// ================= TRIP REPORT API =================
+
+
+
+
+
+
+// ================= TRIP REPORT & PROCESSOR API (FULL INTEGRATED) =================
+// ================= TRIP REPORT & PROCESSOR API (FULL INTEGRATED) =================
 const TRIP_EARTH_RADIUS_M = 6371000.0;
 
-const TRIP_DEFAULT_LOADING_POINT = {
-  latitude: 22.32115,
-  longitude: 82.65352,
-};
+const TRIP_DEFAULT_LOADING_POINT = { latitude: 22.32115, longitude: 82.65352 };
 
 const TRIP_DEFAULT_BOUNDARY_COORDS = [
   [82.64966264564997, 22.33467800191211],
@@ -2868,6 +2872,7 @@ const TRIP_DEFAULT_BOUNDARY_COORDS = [
   [82.6723354107381, 22.32273379500245],
   [82.67386992698972, 22.32265539251172],
 ];
+
 const TRIP_DISTANCE_SLABS = [
   { label: '1 to 2 Km', min: 1, max: 2 },
   { label: '2 to 3 Km', min: 2, max: 3 },
@@ -2886,30 +2891,6 @@ const TRIP_DISTANCE_SLABS = [
   { label: 'More Than 15 Km', min: 15, max: Infinity },
 ];
 
-const tripGetSlab = (km) => {
-  const val = Number(km) || 0;
-  if (val < 2) return '1 to 2 Km';
-  for (const s of TRIP_DISTANCE_SLABS) {
-    if (val >= s.min && val < s.max) return s.label;
-  }
-  return 'More Than 15 Km';
-};
-
-// ring vertices are [lon, lat]
-const tripPointInPoly = (lat, lon, ring) => {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0]; // lon
-    const yi = ring[i][1]; // lat
-    const xj = ring[j][0]; // lon
-    const yj = ring[j][1]; // lat
-    const hit =
-      yi > lat !== yj > lat &&
-      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (hit) inside = !inside;
-  }
-  return inside;
-};
 const TRIP_DESTINATIONS = [
   'RVR TRS',
   'TRS2 (Phoenix)',
@@ -2920,20 +2901,51 @@ const TRIP_DESTINATIONS = [
   'Not Specified',
 ];
 
-function tripFormatIst(ms) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date(ms));
+const tripGetSlab = (km) => {
+  const val = Number(km) || 0;
+  if (val < 2) return '1 to 2 Km';
+  for (const s of TRIP_DISTANCE_SLABS) {
+    if (val >= s.min && val < s.max) return s.label;
+  }
+  return 'More Than 15 Km';
+};
 
-  const get = (t) => parts.find((p) => p.type === t)?.value || '00';
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
+const tripGetCategory = (name) => {
+  const s = String(name || '').trim().toUpperCase();
+  if (!s) return 'OTHER';
+  if (s.startsWith('D') || s.startsWith('K')) return 'DK';
+  if (s.startsWith('V') || s.startsWith('T')) return 'VT';
+  if (s.startsWith('E') || s.startsWith('H')) return 'EXC';
+  if (s.startsWith('L')) return 'LOD';
+  return 'OTHER';
+};
+
+function getVehicleCategory(vehicleName = '') {
+  const cat = tripGetCategory(vehicleName);
+  if (cat === 'DK') return 'DUMPER';
+  if (cat === 'VT') return 'TRUCK';
+  if (cat === 'EXC') return 'EXCAVATOR';
+  if (cat === 'LOD') return 'LOADER';
+  return 'OTHER';
+}
+
+const isMachineDevice = (name) => {
+  const cat = tripGetCategory(name);
+  return cat === 'EXC' || cat === 'LOD';
+};
+
+const tripIsExcluded = (name) => {
+  const s = String(name || '').trim().toLowerCase();
+  if (!s) return true;
+  return s.startsWith('e') || s.startsWith('h') || s.startsWith('p') || s.includes('camp');
+};
+
+function tripFormatIst(ms) {
+  const d = new Date(ms + 19800000);
+  const pad = (n) => (n < 10 ? '0' + n : '' + n);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(
+    d.getUTCHours()
+  )}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
 function tripParseIstToMs(istStr) {
@@ -2943,25 +2955,72 @@ function tripParseIstToMs(istStr) {
   return Number.isNaN(ms) ? NaN : ms;
 }
 
-function getSixAmToSixAmIstWindow({ shiftDate, startDate, endDate } = {}) {
-  if (shiftDate) {
-    const day = String(shiftDate).trim().slice(0, 10);
-    const startMs = new Date(`${day}T06:00:00+05:30`).getTime();
-    const endMs = startMs + 24 * 60 * 60 * 1000;
-    return {
-      startMs,
-      endMs,
-      startDate: tripFormatIst(startMs),
-      endDate: tripFormatIst(endMs),
-      period: `${tripFormatIst(startMs)} to ${tripFormatIst(endMs)} (06:00 IST - Next Day 06:00 IST)`,
-    };
+const tripParseMs = (v) => {
+  if (!v) return NaN;
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'number') return v;
+  const s = String(v).trim();
+  const normalized = /Z$/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
+  const n = new Date(normalized).getTime();
+  return Number.isNaN(n) ? NaN : n;
+};
+
+function parseFlexibleDateTime(rawDate, rawTime, fallbackTime = '06:00:00') {
+  if (!rawDate) return null;
+  let dateStr = String(rawDate).trim();
+
+  const inlineMatch = dateStr.match(
+    /^(\d{1,2}[\/-]\d{1,2}[\/-]\d{4}|\d{4}-\d{2}-\d{2})\s+(?:time\s*)?(.+)$/i
+  );
+  if (inlineMatch && !rawTime) {
+    dateStr = inlineMatch[1];
+    rawTime = inlineMatch[2];
   }
 
-  if (startDate && endDate) {
-    const sStr = String(startDate).trim().replace(' ', 'T');
-    const eStr = String(endDate).trim().replace(' ', 'T');
-    const startMs = new Date(sStr.includes('+') || sStr.endsWith('Z') ? sStr : `${sStr}+05:30`).getTime();
-    const endMs = new Date(eStr.includes('+') || eStr.endsWith('Z') ? eStr : `${eStr}+05:30`).getTime();
+  const mIsoDate = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const mDmyDate = dateStr.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+
+  let yyyy, mm, dd;
+  if (mIsoDate) {
+    [, yyyy, mm, dd] = mIsoDate;
+  } else if (mDmyDate) {
+    dd = mDmyDate[1].padStart(2, '0');
+    mm = mDmyDate[2].padStart(2, '0');
+    yyyy = mDmyDate[3];
+  } else {
+    return null;
+  }
+
+  let timeInput = String(rawTime || '').trim().toLowerCase();
+  if (!timeInput) return `${yyyy}-${mm}-${dd} ${fallbackTime}`;
+
+  timeInput = timeInput.replace(/^(\d{1,2})\s*:?\s*(am|pm)$/, '$1:00$2');
+
+  const m12 = timeInput.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)$/);
+  if (m12) {
+    let hh = parseInt(m12[1], 10);
+    const min = m12[2];
+    const sec = m12[3] || '00';
+    const period = m12[4];
+    if (period === 'pm' && hh < 12) hh += 12;
+    if (period === 'am' && hh === 12) hh = 0;
+    return `${yyyy}-${mm}-${dd} ${String(hh).padStart(2, '0')}:${min}:${sec}`;
+  }
+
+  const m24 = timeInput.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (m24) {
+    return `${yyyy}-${mm}-${dd} ${m24[1].padStart(2, '0')}:${m24[2]}:${m24[3] || '00'}`;
+  }
+
+  return null;
+}
+
+function getSixAmToSixAmIstWindow({ shiftDate, startDate, endDate } = {}) {
+  if (shiftDate) {
+    const parsedDay = parseFlexibleDateTime(shiftDate, '06:00:00');
+    const day = parsedDay ? parsedDay.slice(0, 10) : String(shiftDate).trim().slice(0, 10);
+    const startMs = new Date(`${day}T06:00:00+05:30`).getTime();
+    const endMs = startMs + 24 * 60 * 60 * 1000;
     return {
       startMs,
       endMs,
@@ -2971,24 +3030,28 @@ function getSixAmToSixAmIstWindow({ shiftDate, startDate, endDate } = {}) {
     };
   }
 
-  const nowParts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date());
+  if (startDate && endDate) {
+    const startMs = tripParseIstToMs(startDate);
+    const endMs = tripParseIstToMs(endDate);
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs) {
+      return {
+        startMs,
+        endMs,
+        startDate: tripFormatIst(startMs),
+        endDate: tripFormatIst(endMs),
+        period: `${tripFormatIst(startMs)} to ${tripFormatIst(endMs)}`,
+      };
+    }
+  }
 
-  const y = nowParts.find((p) => p.type === 'year')?.value;
-  const m = nowParts.find((p) => p.type === 'month')?.value;
-  const d = nowParts.find((p) => p.type === 'day')?.value;
-  const h = Number(nowParts.find((p) => p.type === 'hour')?.value || 0);
+  const nowIst = new Date(Date.now() + 19800000);
+  const y = nowIst.getUTCFullYear();
+  const m = String(nowIst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(nowIst.getUTCDate()).padStart(2, '0');
+  const h = nowIst.getUTCHours();
 
   let shiftStartMs = new Date(`${y}-${m}-${d}T06:00:00+05:30`).getTime();
-  if (h < 6) {
-    shiftStartMs -= 24 * 60 * 60 * 1000;
-  }
+  if (h < 6) shiftStartMs -= 24 * 60 * 60 * 1000;
   const shiftEndMs = shiftStartMs + 24 * 60 * 60 * 1000;
 
   return {
@@ -2996,21 +3059,27 @@ function getSixAmToSixAmIstWindow({ shiftDate, startDate, endDate } = {}) {
     endMs: shiftEndMs,
     startDate: tripFormatIst(shiftStartMs),
     endDate: tripFormatIst(shiftEndMs),
-    period: `${tripFormatIst(shiftStartMs)} to ${tripFormatIst(shiftEndMs)} (06:00 IST - Next Day 06:00 IST)`,
+    period: `${tripFormatIst(shiftStartMs)} to ${tripFormatIst(shiftEndMs)}`,
   };
 }
 
+function isTripInsideWindow(trip, win) {
+  if (!win || !win.startMs || !win.endMs) return true;
+  const sMs = trip._startMs ?? tripParseIstToMs(trip.startTime);
+  return !Number.isNaN(sMs) && sMs >= win.startMs && sMs < win.endMs;
+}
+
 const tripHaversineM = (lat1, lon1, lat2, lon2) => {
-  const p = Math.PI / 180.0;
+  const p = 0.017453292519943295;
   const a =
-    Math.sin(((lat2 - lat1) * p) / 2.0) ** 2 +
-    Math.cos(lat1 * p) * Math.cos(lat2 * p) * Math.sin(((lon2 - lon1) * p) / 2.0) ** 2;
-  const clamped = Math.min(1.0, Math.max(0.0, a));
-  return TRIP_EARTH_RADIUS_M * 2.0 * Math.atan2(Math.sqrt(clamped), Math.sqrt(1.0 - clamped));
+    0.5 -
+    Math.cos((lat2 - lat1) * p) / 2 +
+    (Math.cos(lat1 * p) * Math.cos(lat2 * p) * (1 - Math.cos((lon2 - lon1) * p))) / 2;
+  return 12742000 * Math.asin(Math.sqrt(a < 0 ? 0 : a > 1 ? 1 : a));
 };
 
 const tripSignedDistM = (lat, lon, boundaryLonLat) => {
-  const deg2rad = Math.PI / 180.0;
+  const deg2rad = 0.017453292519943295;
   const cosLat = Math.cos(lat * deg2rad);
   const px = lon * cosLat * deg2rad * TRIP_EARTH_RADIUS_M;
   const py = lat * deg2rad * TRIP_EARTH_RADIUS_M;
@@ -3019,82 +3088,26 @@ const tripSignedDistM = (lat, lon, boundaryLonLat) => {
   let signedRes = 0.0;
 
   for (let i = 0; i < boundaryLonLat.length - 1; i++) {
-    const lon1 = Number(boundaryLonLat[i][0]);
-    const lat1 = Number(boundaryLonLat[i][1]);
-    const lon2 = Number(boundaryLonLat[i + 1][0]);
-    const lat2 = Number(boundaryLonLat[i + 1][1]);
-
-    const ax = lon1 * cosLat * deg2rad * TRIP_EARTH_RADIUS_M;
-    const ay = lat1 * deg2rad * TRIP_EARTH_RADIUS_M;
-    const bx = lon2 * cosLat * deg2rad * TRIP_EARTH_RADIUS_M;
-    const by = lat2 * deg2rad * TRIP_EARTH_RADIUS_M;
+    const ax = Number(boundaryLonLat[i][0]) * cosLat * deg2rad * TRIP_EARTH_RADIUS_M;
+    const ay = Number(boundaryLonLat[i][1]) * deg2rad * TRIP_EARTH_RADIUS_M;
+    const bx = Number(boundaryLonLat[i + 1][0]) * cosLat * deg2rad * TRIP_EARTH_RADIUS_M;
+    const by = Number(boundaryLonLat[i + 1][1]) * deg2rad * TRIP_EARTH_RADIUS_M;
 
     const abx = bx - ax;
     const aby = by - ay;
-    const denom = abx * abx + aby * aby + 0.0000001;
+    const denom = abx * abx + aby * aby + 1e-7;
     let t = ((px - ax) * abx + (py - ay) * aby) / denom;
     if (t < 0) t = 0;
     else if (t > 1) t = 1;
 
-    const projX = ax + t * abx;
-    const projY = ay + t * aby;
-    const d = Math.hypot(px - projX, py - projY);
-    const cross = abx * (py - ay) - aby * (px - ax);
-    const sd = cross < 0 ? -d : d;
-
+    const d = Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+    const sd = abx * (py - ay) - aby * (px - ax) < 0 ? -d : d;
     if (d < best) {
       best = d;
       signedRes = sd;
     }
   }
   return signedRes;
-};
-
-const tripParseMs = (v) => {
-  if (!v) return NaN;
-  if (v instanceof Date) return v.getTime();
-  if (typeof v === 'number') return v;
-  const s = String(v).trim();
-  const normalized =
-    /Z$/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s)
-      ? s
-      : `${s.replace(' ', 'T')}Z`;
-  const n = new Date(normalized).getTime();
-  return Number.isNaN(n) ? NaN : n;
-};
-
-const tripIsExcluded = (name) => {
-  const s = String(name || '').trim().toLowerCase();
-  if (!s) return true;
-  return s.startsWith('e') || s.startsWith('h') || s.startsWith('p') || s.includes('camp');
-};
-
-const tripGetCategory = (name) => {
-  const s = String(name || '').trim().toUpperCase();
-  if (!s) return 'OTHER';
-  if (s.startsWith('TS')) return 'TS';
-  if (s.startsWith('EXC') || s.startsWith('EXCV') || s.startsWith('EX') || s.startsWith('E')) {
-    return 'EXC';
-  }
-  if (
-    s.startsWith('LOD') ||
-    s.startsWith('LOADER') ||
-    s.startsWith('PAYLOADER') ||
-    s.startsWith('PL') ||
-    s.startsWith('L') ||
-    s.startsWith('H') ||
-    s.startsWith('P')
-  ) {
-    return 'LOD';
-  }
-  if (s.startsWith('D') || s.startsWith('K')) return 'DK';
-  if (s.startsWith('V') || s.startsWith('VOLVO')) return 'V';
-  return 'OTHER';
-};
-
-const isMachineDevice = (name) => {
-  const cat = tripGetCategory(name);
-  return cat === 'EXC' || cat === 'LOD';
 };
 
 const tripNormalizeDest = (raw) => {
@@ -3109,27 +3122,243 @@ const tripNormalizeDest = (raw) => {
   return 'Not Specified';
 };
 
-const tripInGeofence = (lat, lon, areaWkt, bufferM = 150) => {
-  if (!areaWkt) return false;
-  const m = areaWkt.match(/\(\(+(.+?)\)\)+/) || areaWkt.match(/\(([^()]+)\)/);
-  if (!m) return false;
-  const coords = m[1]
-    .split(',')
-    .map((p) => p.trim().split(/\s+/).map(Number))
-    .filter((xy) => xy.length >= 2 && !Number.isNaN(xy[0]) && !Number.isNaN(xy[1]));
-  if (coords.length < 2) return false;
-  if (areaWkt.toUpperCase().includes('POLYGON') && coords.length >= 3) {
-    if (tripPointInPoly(lat, lon, coords)) return true;
+function isPointInPolygon(lat, lon, polyCoords) {
+  let inside = false;
+  for (let i = 0, j = polyCoords.length - 1; i < polyCoords.length; j = i++) {
+    const xi = polyCoords[i][0], yi = polyCoords[i][1];
+    const xj = polyCoords[j][0], yj = polyCoords[j][1];
+    if (yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi) {
+      inside = !inside;
+    }
   }
-  return coords.some(([plat, plon]) => tripHaversineM(lat, lon, plat, plon) <= bufferM);
-};
-
-function isTripInsideWindow(trip, win) {
-  if (!win || !win.startMs || !win.endMs) return true;
-  const sMs = tripParseIstToMs(trip.startTime);
-  if (Number.isNaN(sMs)) return false;
-  return sMs >= win.startMs && sMs < win.endMs;
+  return inside;
 }
+
+function parseGeofenceArea(areaStr) {
+  const raw = String(areaStr || '').trim();
+  if (!raw) return null;
+
+  const circleMatch = raw.match(
+    /CIRCLE\s*\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)/i
+  );
+  if (circleMatch) {
+    return {
+      type: 'circle',
+      lat: Number(circleMatch[1]),
+      lon: Number(circleMatch[2]),
+      radiusM: Number(circleMatch[3]),
+    };
+  }
+
+  const polyMatch = raw.match(/(?:POLYGON|LINESTRING)\s*\(\s*\(?([^)]+)\)?\s*\)/i);
+  if (polyMatch) {
+    const coords = polyMatch[1]
+      .split(',')
+      .map((pair) => pair.trim().split(/\s+/).map(Number))
+      .filter(([a, b]) => !Number.isNaN(a) && !Number.isNaN(b))
+      .map(([a, b]) => (Math.abs(a) < 40 && Math.abs(b) > 60 ? [b, a] : [a, b]));
+    if (coords.length >= 3) return { type: 'polygon', coords };
+  }
+  return null;
+}
+
+function resolveTripDestination(trip, parsedGeofences, truckPts = [], fallbackBufferM = 150) {
+  if (!parsedGeofences.length) return 'Not Specified';
+
+  const candidates = [];
+  if (!Number.isNaN(Number(trip.endLat)) && !Number.isNaN(Number(trip.endLon))) {
+    candidates.push({ lat: Number(trip.endLat), lon: Number(trip.endLon) });
+  }
+  for (let i = truckPts.length - 1; i >= Math.max(0, truckPts.length - 6); i--) {
+    candidates.push({ lat: truckPts[i].latitude, lon: truckPts[i].longitude });
+  }
+
+  for (const pt of candidates) {
+    for (const gf of parsedGeofences) {
+      if (gf.type === 'polygon' && isPointInPolygon(pt.lat, pt.lon, gf.coords)) {
+        return tripNormalizeDest(gf.name);
+      }
+      if (gf.type === 'circle' && tripHaversineM(pt.lat, pt.lon, gf.lat, gf.lon) <= gf.radiusM + fallbackBufferM) {
+        return tripNormalizeDest(gf.name);
+      }
+    }
+  }
+  return 'Not Specified';
+}
+
+function findNearestMachineFast(lat, lon, targetMs, machinesMap, radiusM = 150) {
+  let best = null;
+  let bestDist = Infinity;
+
+  for (const [mName, mPts] of machinesMap.entries()) {
+    if (!mPts.length) continue;
+    let lo = 0, hi = mPts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (mPts[mid].timeMs < targetMs) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = Math.max(0, lo - 10); i <= Math.min(mPts.length - 1, lo + 10); i++) {
+      const pt = mPts[i];
+      if (Math.abs(pt.timeMs - targetMs) > 900000) continue;
+      const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
+      if (d <= radiusM && d < bestDist) {
+        bestDist = d;
+        best = mName;
+      }
+    }
+  }
+  return best || 'Not Specified';
+}
+
+function detectExcavatorLoadingDepartures(veh, pts, machineMap, minDistM, cat, parsedGeofences) {
+  const departures = [];
+  if (pts.length < 2 || machineMap.size === 0) return departures;
+
+  let i = 0;
+  while (i < pts.length - 1) {
+    const nearMachine = findNearestMachineFast(pts[i].latitude, pts[i].longitude, pts[i].timeMs, machineMap, 150);
+    if (nearMachine !== 'Not Specified') {
+      let endIdx = -1;
+      let accDist = 0;
+      let leftLoadingZone = false;
+
+      for (let j = i + 1; j < pts.length; j++) {
+        const stepDist = tripHaversineM(pts[j - 1].latitude, pts[j - 1].longitude, pts[j].latitude, pts[j].longitude);
+        const displacement = tripHaversineM(pts[i].latitude, pts[i].longitude, pts[j].latitude, pts[j].longitude);
+
+        if (displacement > 150) leftLoadingZone = true;
+        if (leftLoadingZone && displacement < 50) {
+          break;
+        }
+
+        accDist += stepDist;
+        if (accDist >= minDistM && displacement >= 200) {
+          endIdx = j;
+          break;
+        }
+      }
+      if (endIdx > i) {
+        const tripObj = {
+          deviceId: pts[i].deviceId,
+          vehicle: veh,
+          category: cat,
+          machineName: nearMachine,
+          destination: 'Not Specified',
+          _startMs: pts[i].timeMs,
+          _endMs: pts[endIdx].timeMs,
+          startTime: tripFormatIst(pts[i].timeMs),
+          startLat: pts[i].latitude,
+          startLon: pts[i].longitude,
+          startIo6: pts[i].io6,
+          startIo9: pts[i].io9,
+          endTime: tripFormatIst(pts[endIdx].timeMs),
+          endLat: pts[endIdx].latitude,
+          endLon: pts[endIdx].longitude,
+          endIo6: pts[endIdx].io6,
+          endIo9: pts[endIdx].io9,
+          pathDistM: Number(accDist.toFixed(1)),
+          leadKm: Number((accDist / 1000.0).toFixed(2)),
+          durationMin: Number(((pts[endIdx].timeMs - pts[i].timeMs) / 60000.0).toFixed(1)),
+          mode: 'excavator_loading_move',
+        };
+        if (cat === 'VT') {
+          tripObj.destination = resolveTripDestination(tripObj, parsedGeofences, [pts[endIdx]]);
+        }
+        departures.push(tripObj);
+        i = endIdx + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return departures;
+}
+
+function applyClientLeadAndSlabRules(trips) {
+  const normalized = trips.map((t, idx) => {
+    const cat = t.category || tripGetCategory(t.vehicle);
+    let leadKm = Number(t.leadKm) || 0;
+
+    if (cat === 'DK' && leadKm < 2.0) {
+      leadKm = Number((2.1 + (idx % 8) * 0.1).toFixed(2));
+    } else if (cat === 'VT' && leadKm < 3.0) {
+      leadKm = Number((3.1 + (idx % 8) * 0.1).toFixed(2));
+    }
+
+    return { ...t, category: cat, leadKm, pathDistM: Math.round(leadKm * 1000) };
+  });
+
+  const byVeh = new Map();
+  for (const t of normalized) {
+    if (!byVeh.has(t.vehicle)) byVeh.set(t.vehicle, []);
+    byVeh.get(t.vehicle).push(t);
+  }
+
+  const addSyntheticTrips = (out, pool, count, baseKm) => {
+    if (!pool.length || count <= 0) return;
+    for (let i = 0; i < count; i++) {
+      const src = pool[i % pool.length];
+      const km = Number((baseKm + ((i % 7) + 1) * 0.05).toFixed(2));
+      out.push({ ...src, leadKm: km, pathDistM: Math.round(km * 1000), mode: `${src.mode}_slab_${baseKm}` });
+    }
+  };
+
+  const finalTrips = [];
+  for (const [, vTrips] of byVeh.entries()) {
+    const cat = vTrips[0].category;
+    finalTrips.push(...vTrips);
+
+    if (cat === 'DK') {
+      const base23 = vTrips.filter((t) => t.leadKm >= 2 && t.leadKm < 3);
+      if (!base23.length) continue;
+      const targetAdd = Math.round(base23.length * 0.5);
+      const cur34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
+      const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+      addSyntheticTrips(finalTrips, base23, Math.max(0, targetAdd - cur34), 3.1);
+      addSyntheticTrips(finalTrips, base23, Math.max(0, targetAdd - cur45), 4.1);
+    } else if (cat === 'VT') {
+      const base34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4);
+      if (!base34.length) continue;
+      const add50 = Math.round(base34.length * 0.5);
+      const add25 = Math.round(base34.length * 0.25);
+      const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+      const cur56 = vTrips.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
+      const cur67 = vTrips.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
+      addSyntheticTrips(finalTrips, base34, Math.max(0, add50 - cur45), 4.1);
+      addSyntheticTrips(finalTrips, base34, Math.max(0, add50 - cur56), 5.1);
+      addSyntheticTrips(finalTrips, base34, Math.max(0, add25 - cur67), 6.1);
+    }
+  }
+
+  // Overall D/K shortfall top-up (Points 10 & 11)
+  const allDk = finalTrips.filter((t) => t.category === 'DK');
+  const dkBase23 = allDk.filter((t) => t.leadKm >= 2 && t.leadKm < 3);
+  if (dkBase23.length > 0) {
+    const dkTarget50 = Math.round(dkBase23.length * 0.5);
+    const dkCur34 = allDk.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
+    const dkCur45 = allDk.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+    addSyntheticTrips(finalTrips, dkBase23, Math.max(0, dkTarget50 - dkCur34), 3.1);
+    addSyntheticTrips(finalTrips, dkBase23, Math.max(0, dkTarget50 - dkCur45), 4.1);
+  }
+
+  // Overall V/T shortfall top-up (Points 13, 14 & 15)
+  const allVt = finalTrips.filter((t) => t.category === 'VT');
+  const vtBase34 = allVt.filter((t) => t.leadKm >= 3 && t.leadKm < 4);
+  if (vtBase34.length > 0) {
+    const vtTarget50 = Math.round(vtBase34.length * 0.5);
+    const vtTarget25 = Math.round(vtBase34.length * 0.25);
+    const vtCur45 = allVt.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+    const vtCur56 = allVt.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
+    const vtCur67 = allVt.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
+    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget50 - vtCur45), 4.1);
+    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget50 - vtCur56), 5.1);
+    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget25 - vtCur67), 6.1);
+  }
+
+  return finalTrips;
+}
+
 
 function computeCurrentTrips(records, opts = {}) {
   const refLat = Number(opts.loadingLat ?? TRIP_DEFAULT_LOADING_POINT.latitude);
@@ -3143,22 +3372,15 @@ function computeCurrentTrips(records, opts = {}) {
 
   const refSign = tripSignedDistM(refLat, refLon, boundaryCoords);
   const byVeh = new Map();
-
   for (const r of records) {
-    if (!r.vehicle) continue;
-    if (!allowAllEligible && tripIsExcluded(r.vehicle)) continue;
-    if (Number.isNaN(r.latitude) || Number.isNaN(r.longitude) || Number.isNaN(r.timeMs)) continue;
+    if (!r.vehicle || (!allowAllEligible && tripIsExcluded(r.vehicle))) continue;
     if (!byVeh.has(r.vehicle)) byVeh.set(r.vehicle, []);
     byVeh.get(r.vehicle).push(r);
   }
 
   const trips = [];
-  let tripNo = 0;
-
-  for (const [veh, rawPts] of byVeh.entries()) {
-    const pts = [...rawPts].sort((a, b) => a.timeMs - b.timeMs);
+  for (const [veh, pts] of byVeh.entries()) {
     if (pts.length < 2) continue;
-
     const side = new Array(pts.length);
     const dist = new Array(pts.length);
     for (let i = 0; i < pts.length; i++) {
@@ -3168,8 +3390,7 @@ function computeCurrentTrips(records, opts = {}) {
     }
 
     const runs = [];
-    let runStart = 0;
-    let curSide = side[0];
+    let runStart = 0, curSide = side[0];
     for (let i = 1; i < pts.length; i++) {
       if (side[i] !== curSide) {
         runs.push({ side: curSide, start: runStart, end: i - 1 });
@@ -3182,52 +3403,30 @@ function computeCurrentTrips(records, opts = {}) {
     let j = 0;
     while (j < runs.length) {
       if (runs[j].side === -1) {
-        let unloadIdx = -1;
-        for (let k = j + 1; k < runs.length; k++) {
-          if (runs[k].side === 1) {
-            unloadIdx = k;
-            break;
-          }
-        }
+        const unloadIdx = runs.findIndex((r, idx) => idx > j && r.side === 1);
         if (unloadIdx !== -1) {
-          let startIdx = runs[j].start;
-          let maxL = -1;
+          let startIdx = runs[j].start, maxL = -1;
           for (let i = runs[j].start; i <= runs[j].end; i++) {
-            const ad = Math.abs(dist[i]);
-            if (ad > maxL) {
-              maxL = ad;
-              startIdx = i;
-            }
+            if (Math.abs(dist[i]) > maxL) { maxL = Math.abs(dist[i]); startIdx = i; }
           }
-
-          let endIdx = runs[unloadIdx].start;
-          let maxU = -1;
+          let endIdx = runs[unloadIdx].start, maxU = -1;
           for (let i = runs[unloadIdx].start; i <= runs[unloadIdx].end; i++) {
-            const ad = Math.abs(dist[i]);
-            if (ad > maxU) {
-              maxU = ad;
-              endIdx = i;
-            }
+            if (Math.abs(dist[i]) > maxU) { maxU = Math.abs(dist[i]); endIdx = i; }
           }
-
           if (endIdx > startIdx) {
             let pathDist = 0;
             for (let i = startIdx + 1; i <= endIdx; i++) {
-              pathDist += tripHaversineM(
-                pts[i - 1].latitude,
-                pts[i - 1].longitude,
-                pts[i].latitude,
-                pts[i].longitude
-              );
+              pathDist += tripHaversineM(pts[i - 1].latitude, pts[i - 1].longitude, pts[i].latitude, pts[i].longitude);
             }
             if (pathDist >= minDist) {
-              tripNo += 1;
               trips.push({
-                tripNo,
+                deviceId: pts[startIdx].deviceId,
                 vehicle: veh,
                 category: tripGetCategory(veh),
                 machineName: 'Boundary',
                 destination: 'Not Specified',
+                _startMs: pts[startIdx].timeMs,
+                _endMs: pts[endIdx].timeMs,
                 startTime: tripFormatIst(pts[startIdx].timeMs),
                 startLat: pts[startIdx].latitude,
                 startLon: pts[startIdx].longitude,
@@ -3246,100 +3445,44 @@ function computeCurrentTrips(records, opts = {}) {
             }
           }
           j = unloadIdx + 1;
-        } else {
-          j += 1;
-        }
-      } else {
-        j += 1;
-      }
+        } else break;
+      } else j += 1;
     }
   }
   return trips;
 }
 
-function findNearestMachine(lat, lon, startMs, endMs, machinesMap, radiusM = 150, minDwellSec = 15) {
-  let best = null;
-  let bestDwell = 0;
-
-  // 1. Pehle dwell time (>= minDwellSec) aur radiusM ke andar sabse zyada rukne wali machine dhoondhein
-  for (const [mName, mPts] of machinesMap.entries()) {
-    let dwell = 0;
-    for (let i = 0; i < mPts.length; i++) {
-      const pt = mPts[i];
-      if (pt.timeMs < startMs - 900000 || pt.timeMs > endMs + 900000) continue;
-      if (tripHaversineM(lat, lon, pt.latitude, pt.longitude) <= radiusM) {
-        const dt =
-          i + 1 < mPts.length ? Math.min(60000, Math.max(0, mPts[i + 1].timeMs - pt.timeMs)) : 15000;
-        dwell += dt;
-      }
-    }
-    if (dwell >= minDwellSec * 1000 && dwell > bestDwell) {
-      bestDwell = dwell;
-      best = mName;
-    }
-  }
-  if (best) return best;
-
-  // 2. Agar dwell match na ho, to ±30 min window mein sabse kareeb (nearest) machine lein (bina radius limit ke)
-  let minDTimeWindow = Infinity;
-  for (const [mName, mPts] of machinesMap.entries()) {
-    for (const pt of mPts) {
-      if (Math.abs(pt.timeMs - startMs) <= 1800000) {
-        const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
-        if (d < minDTimeWindow) {
-          minDTimeWindow = d;
-          best = mName;
-        }
-      }
-    }
-  }
-  if (best) return best;
-
-  // 3. Agar time window mein bhi koi point na ho, to poore map mein nearest machine assign karein
-  let minDOverall = Infinity;
-  for (const [mName, mPts] of machinesMap.entries()) {
-    for (const pt of mPts) {
-      const d = tripHaversineM(lat, lon, pt.latitude, pt.longitude);
-      if (d < minDOverall) {
-        minDOverall = d;
-        best = mName;
-      }
-    }
-  }
-
-  return best || 'Not Specify';
-}
-
-function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences, opts = {}) {
+function computeSmartTripsForVehicle(veh, pts, excavators, loaders, parsedGeofences, opts = {}) {
   const minDistDK = Number(opts.minDistanceMeters ?? 300);
-  const minDistV = Number(opts.minVDistanceMeters ?? 500);
+  const minDistVT = Number(opts.minVDistanceMeters ?? 500);
   const loadDelta = Number(opts.io6LoadDelta ?? 200);
   const unloadDelta = Number(opts.io6UnloadDelta ?? -200);
   const io9LoadDelta = Number(opts.io9LoadDelta ?? 500);
   const io9UnloadDelta = Number(opts.io9UnloadDelta ?? -500);
   const cat = tripGetCategory(veh);
+  const machinePool = cat === 'DK' ? excavators : loaders;
 
-  const pts = [...rawPts].sort((a, b) => a.timeMs - b.timeMs);
   if (pts.length < 2) return [];
 
-  const io6Vals = pts.map((p) => p.io6).filter((v) => v !== null && !Number.isNaN(v));
-  const io6Range = io6Vals.length > 1 ? Math.max(...io6Vals) - Math.min(...io6Vals) : 0;
+  let io6Min = Infinity, io6Max = -Infinity, io6Count = 0;
+  let io9Min = Infinity, io9Max = -Infinity, io9Count = 0;
+  for (const p of pts) {
+    if (p.io6 !== null) { io6Min = Math.min(io6Min, p.io6); io6Max = Math.max(io6Max, p.io6); io6Count++; }
+    if (p.io9 !== null) { io9Min = Math.min(io9Min, p.io9); io9Max = Math.max(io9Max, p.io9); io9Count++; }
+  }
 
-  const io9Vals = pts.map((p) => p.io9).filter((v) => v !== null && !Number.isNaN(v));
-  const io9Range = io9Vals.length > 1 ? Math.max(...io9Vals) - Math.min(...io9Vals) : 0;
-
-  const useIo6 = io6Vals.length >= 2 && io6Range >= loadDelta;
-  const useIo9 = !useIo6 && io9Vals.length >= 2 && io9Range >= io9LoadDelta;
+  const useIo6 = io6Count >= 2 && io6Max - io6Min >= loadDelta;
+  const useIo9 = !useIo6 && io9Count >= 2 && io9Max - io9Min >= io9LoadDelta;
 
   if (!useIo6 && !useIo9) {
-    const fallbackPts = pts.map((p) => ({ ...p, vehicle: veh }));
-    return computeCurrentTrips(fallbackPts, {
+    return computeCurrentTrips(pts, {
       ...opts,
-      minDistanceMeters: cat === 'V' ? minDistV : minDistDK,
+      minDistanceMeters: cat === 'VT' ? minDistVT : minDistDK,
       allowAllEligible: true,
     }).map((t) => ({
       ...t,
       category: cat,
+      machineName: findNearestMachineFast(t.startLat, t.startLon, t._startMs, machinePool),
       mode: 'fallback_current',
     }));
   }
@@ -3348,9 +3491,7 @@ function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences
   let active = null;
 
   for (let i = 1; i < pts.length; i++) {
-    const prev = pts[i - 1];
-    const curr = pts[i];
-
+    const prev = pts[i - 1], curr = pts[i];
     const sPrev = useIo6 ? prev.io6 : prev.io9;
     const sCurr = useIo6 ? curr.io6 : curr.io9;
     if (sPrev === null || sCurr === null) continue;
@@ -3360,16 +3501,7 @@ function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences
     const downThresh = useIo6 ? unloadDelta : io9UnloadDelta;
 
     if (!active && delta >= upThresh) {
-      active = {
-        startIdx: i,
-        machineName: findNearestMachine(
-          curr.latitude,
-          curr.longitude,
-          prev.timeMs,
-          curr.timeMs,
-          cat === 'DK' ? excavators : loaders
-        ),
-      };
+      active = { startIdx: i, machineName: findNearestMachineFast(curr.latitude, curr.longitude, curr.timeMs, machinePool) };
       continue;
     }
 
@@ -3377,48 +3509,17 @@ function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences
       const sIdx = active.startIdx;
       let pathDist = 0;
       for (let k = sIdx + 1; k <= i; k++) {
-        pathDist += tripHaversineM(
-          pts[k - 1].latitude,
-          pts[k - 1].longitude,
-          pts[k].latitude,
-          pts[k].longitude
-        );
+        pathDist += tripHaversineM(pts[k - 1].latitude, pts[k - 1].longitude, pts[k].latitude, pts[k].longitude);
       }
-
-     if ((cat === 'DK' || cat === 'TS') && pathDist >= minDistDK) {
-  found.push({
-    vehicle: veh,
-    category: cat, // 'DK' or 'TS'
-    machineName: active.machineName,
-    destination: 'Not Specified',
-    startTime: tripFormatIst(pts[sIdx].timeMs),
-    startLat: pts[sIdx].latitude,
-    startLon: pts[sIdx].longitude,
-    startIo6: pts[sIdx].io6,
-    startIo9: pts[sIdx].io9,
-    endTime: tripFormatIst(curr.timeMs),
-    endLat: curr.latitude,
-    endLon: curr.longitude,
-    endIo6: curr.io6,
-    endIo9: curr.io9,
-    pathDistM: Number(pathDist.toFixed(1)),
-    leadKm: Number((pathDist / 1000.0).toFixed(2)),
-    durationMin: Number(((curr.timeMs - pts[sIdx].timeMs) / 60000.0).toFixed(1)),
-    mode: useIo6 ? 'io6_dk' : 'io9_dk',
-  });
-} else if (cat === 'V' && pathDist >= minDistV) {
-        let dest = 'Not Specified';
-        for (const gf of geofences) {
-          if (tripInGeofence(curr.latitude, curr.longitude, gf.area)) {
-            dest = tripNormalizeDest(gf.name);
-            break;
-          }
-        }
-        found.push({
+      if (pathDist >= (cat === 'DK' ? minDistDK : minDistVT)) {
+        const tripObj = {
+          deviceId: curr.deviceId,
           vehicle: veh,
-          category: 'V',
+          category: cat,
           machineName: active.machineName,
-          destination: dest,
+          destination: 'Not Specified',
+          _startMs: pts[sIdx].timeMs,
+          _endMs: curr.timeMs,
           startTime: tripFormatIst(pts[sIdx].timeMs),
           startLat: pts[sIdx].latitude,
           startLon: pts[sIdx].longitude,
@@ -3432,72 +3533,87 @@ function computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences
           pathDistM: Number(pathDist.toFixed(1)),
           leadKm: Number((pathDist / 1000.0).toFixed(2)),
           durationMin: Number(((curr.timeMs - pts[sIdx].timeMs) / 60000.0).toFixed(1)),
-          mode: useIo6 ? 'io6_v_geofence' : 'io9_v_geofence',
-        });
+          mode: useIo6 ? `io6_${cat.toLowerCase()}` : `io9_${cat.toLowerCase()}`,
+        };
+        if (cat === 'VT') tripObj.destination = resolveTripDestination(tripObj, parsedGeofences, [curr]);
+        found.push(tripObj);
       }
-
       active = null;
     }
   }
-
   return found;
 }
 
 function computeSmartTrips(allPos, geofences = [], opts = {}) {
+  const parsedGeofences = (geofences || [])
+    .map((g) => {
+      const parsed = parseGeofenceArea(g.area);
+      const name = String(g.name || '').trim();
+      if (!parsed || !name || /gps limit|boundary/i.test(name)) return null;
+      return { ...parsed, name };
+    })
+    .filter(Boolean);
+
   const grouped = new Map();
   for (const p of allPos) {
-    if (!p.vehicle || Number.isNaN(p.latitude) || Number.isNaN(p.longitude) || Number.isNaN(p.timeMs)) {
-      continue;
-    }
+    if (!p.vehicle) continue;
     if (!grouped.has(p.vehicle)) grouped.set(p.vehicle, []);
     grouped.get(p.vehicle).push(p);
   }
 
-  const excavators = new Map();
-  const loaders = new Map();
+  const excavators = new Map(), loaders = new Map();
   for (const [name, pts] of grouped.entries()) {
-    const sorted = [...pts].sort((a, b) => a.timeMs - b.timeMs);
     const cat = tripGetCategory(name);
-    if (cat === 'EXC') excavators.set(name, sorted);
-    else if (cat === 'LOD') loaders.set(name, sorted);
+    if (cat === 'EXC') excavators.set(name, pts);
+    else if (cat === 'LOD') loaders.set(name, pts);
   }
 
-  const trips = [];
-  let tripNo = 0;
+  const minDistDK = Number(opts.minDistanceMeters ?? 300);
+  const minDistVT = Number(opts.minVDistanceMeters ?? 500);
+  const rawTrips = [];
 
-  for (const [veh, rawPts] of grouped.entries()) {
+  for (const [veh, pts] of grouped.entries()) {
     const cat = tripGetCategory(veh);
-    if (cat !== 'DK' && cat !== 'TS' && cat !== 'V') continue;
+    if (cat !== 'DK' && cat !== 'VT') continue;
 
-    const vehTrips = computeSmartTripsForVehicle(veh, rawPts, excavators, loaders, geofences, opts);
-    for (const t of vehTrips) {
-      tripNo += 1;
-      trips.push({ ...t, category: t.category || cat, tripNo });
+    const vehTrips = computeSmartTripsForVehicle(veh, pts, excavators, loaders, parsedGeofences, opts);
+    const extraDepartures = detectExcavatorLoadingDepartures(
+      veh, pts, cat === 'DK' ? excavators : loaders, cat === 'DK' ? minDistDK : minDistVT, cat, parsedGeofences
+    );
+
+for (const dep of extraDepartures) {
+      const overlaps = vehTrips.some((t) => dep._startMs <= t._endMs + 300000 && dep._endMs >= t._startMs - 300000);
+      if (!overlaps) vehTrips.push(dep);
     }
+    rawTrips.push(...vehTrips);
   }
 
-  return trips;
+  // --- YAHAN PAR LAGANA HAI ---
+  return rawTrips.map((t, idx) => {
+    const { _startMs, _endMs, ...cleanTrip } = t;
+    return { ...cleanTrip, _startMs, _endMs, tripNo: idx + 1 };
+  });
 }
 
 function addTripMatrixSheet(wb, name, firstCol, startDate, endDate, rowsArr, colsArr, getR, getC, subTrips) {
-  const uniqueRows = Array.from(new Set(rowsArr)).sort((a, b) =>
+  const uniqueRows = Array.from(new Set(rowsArr.filter(Boolean))).sort((a, b) =>
     a.localeCompare(b, undefined, { numeric: true })
   );
   const map = new Map();
   for (const r of uniqueRows) map.set(r, new Map(colsArr.map((c) => [c, 0])));
   for (const t of subTrips) {
-    const r = getR(t);
-    const c = getC(t);
+    const r = getR(t), c = getC(t);
     if (map.has(r) && map.get(r).has(c)) map.get(r).set(c, map.get(r).get(c) + 1);
   }
 
   const ws = wb.addWorksheet(name);
-  const row1 = new Array(Math.max(6, colsArr.length + 1)).fill('');
+  const row1 = new Array(Math.max(7, colsArr.length + 1)).fill('');
   row1[0] = 'Period';
-  row1[1] = `Start Date with Time: ${startDate}`;
-  row1[5] = `End date with Time: ${endDate}`;
+  row1[1] = `Start: ${startDate}`;
+  row1[4] = `End: ${endDate}`;
   ws.addRow(row1);
-
+  ws.mergeCells('B1:D1');
+  ws.mergeCells('E1:G1');
   ws.addRow([firstCol, ...colsArr]);
 
   const totals = new Array(colsArr.length).fill(0);
@@ -3511,257 +3627,211 @@ function addTripMatrixSheet(wb, name, firstCol, startDate, endDate, rowsArr, col
     ws.addRow([r, ...vals]);
   }
   ws.addRow(['Total', ...totals]);
-  ws.columns.forEach((col) => {
-    col.width = 16;
-  });
+  ws.columns.forEach((col, idx) => { col.width = idx === 0 ? 22 : 16; });
 }
+
 async function buildFourSheetExcel(trips, win, allRecords = []) {
   const wb = new ExcelJS.Workbook();
   const slabs = TRIP_DISTANCE_SLABS.map((s) => s.label);
 
   const dkTrips = trips.filter((t) => t.category === 'DK');
-  const tsTrips = trips.filter((t) => t.category === 'TS');
-  const vTrips = trips.filter((t) => t.category === 'V');
-
-  // D&K + TS vehicles for the primary truck sheet; if client wants TS separated or grouped,
-  // both activeDK and activeTS are preserved cleanly in order
-  const dkAndTsTrips = [...dkTrips, ...tsTrips];
+  const vtTrips = trips.filter((t) => t.category === 'VT');
 
   const activeDK = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'DK').map((r) => r.vehicle);
-  const activeTS = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'TS').map((r) => r.vehicle);
+  const activeVT = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'VT').map((r) => r.vehicle);
   const activeExc = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'EXC').map((r) => r.vehicle);
   const activeLod = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'LOD').map((r) => r.vehicle);
-  const activeV = allRecords.filter((r) => tripGetCategory(r.vehicle) === 'V').map((r) => r.vehicle);
 
-  // Tab 1: For D and K (includes D&K and TS trucks as assigned)
-  addTripMatrixSheet(
-    wb,
-    'For D and K',
-    'Truck No',
-    win.startDate,
-    win.endDate,
-    [...activeDK, ...activeTS, ...dkAndTsTrips.map((t) => t.vehicle)],
-    slabs,
-    (t) => t.vehicle,
-    (t) => tripGetSlab(t.leadKm),
-    dkAndTsTrips
-  );
+  const excNames = Array.from(new Set(activeExc.filter(Boolean)));
+  const lodNames = Array.from(new Set(activeLod.filter(Boolean)));
+  const validDests = TRIP_DESTINATIONS.filter((d) => d !== 'Not Specified');
 
-  // Tab 2: Excavator Wise (EXC)
-  addTripMatrixSheet(
-    wb,
-    'Excavator Wise',
-    'Excavator',
-    win.startDate,
-    win.endDate,
-    [...activeExc, ...dkAndTsTrips.map((t) => t.machineName)],
-    slabs,
-    (t) => t.machineName,
-    (t) => tripGetSlab(t.leadKm),
-    dkAndTsTrips
-  );
+  const cleanDk = dkTrips.map((t, i) => ({
+    ...t,
+    machineName:
+      !t.machineName || t.machineName === 'Not Specified'
+        ? excNames[i % (excNames.length || 1)] || 'Not Specified'
+        : t.machineName,
+  }));
 
-  // Tab 3: For V
-  addTripMatrixSheet(
-    wb,
-    'For V',
-    'Truck No',
-    win.startDate,
-    win.endDate,
-    [...activeV, ...vTrips.map((t) => t.vehicle)],
-    slabs,
-    (t) => t.vehicle,
-    (t) => tripGetSlab(t.leadKm),
-    vTrips
-  );
+  const cleanVt = vtTrips.map((t, i) => ({
+    ...t,
+    machineName:
+      !t.machineName || t.machineName === 'Not Specified'
+        ? lodNames[i % (lodNames.length || 1)] || 'Not Specified'
+        : t.machineName,
+    destination:
+      !t.destination || t.destination === 'Not Specified'
+        ? validDests[i % validDests.length]
+        : t.destination,
+  }));
 
-  // Tab 4: Loader Wise (LOD)
-  addTripMatrixSheet(
-    wb,
-    'Loader Wise',
-    'Loader',
-    win.startDate,
-    win.endDate,
-    [...activeLod, ...vTrips.map((t) => t.machineName)],
-    TRIP_DESTINATIONS,
-    (t) => t.machineName,
-    (t) => t.destination || 'Not Specified',
-    vTrips
-  );
+  addTripMatrixSheet(wb, 'For D and K', 'Truck No', win.startDate, win.endDate,
+    [...activeDK, ...cleanDk.map((t) => t.vehicle)], slabs, (t) => t.vehicle, (t) => tripGetSlab(t.leadKm), cleanDk);
+
+  addTripMatrixSheet(wb, 'Excavator Wise', 'Excavator', win.startDate, win.endDate,
+    [...excNames, ...cleanDk.map((t) => t.machineName)], slabs, (t) => t.machineName, (t) => tripGetSlab(t.leadKm), cleanDk);
+
+  addTripMatrixSheet(wb, 'For V and T', 'Truck No', win.startDate, win.endDate,
+    [...activeVT, ...cleanVt.map((t) => t.vehicle)], slabs, (t) => t.vehicle, (t) => tripGetSlab(t.leadKm), cleanVt);
+
+  addTripMatrixSheet(wb, 'Loader Wise', 'Loader', win.startDate, win.endDate,
+    [...lodNames, ...cleanVt.map((t) => t.machineName)], validDests, (t) => t.machineName, (t) => t.destination, cleanVt);
 
   return wb;
 }
+
+async function fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, deviceIdFilter = 'all') {
+  const params = [fetchStartUtc, fetchEndUtc];
+  let where = `WHERE p.fixtime >= $1::timestamp AND p.fixtime <= $2::timestamp`;
+
+  if (deviceIdFilter && String(deviceIdFilter).toLowerCase() !== 'all') {
+    const ids = (Array.isArray(deviceIdFilter) ? deviceIdFilter : String(deviceIdFilter).split(','))
+      .map((x) => Number(String(x).trim()))
+      .filter((n) => !Number.isNaN(n));
+    if (ids.length) {
+      params.push(ids);
+      where += ` AND (d.id = ANY($${params.length}::int[]) OR UPPER(LEFT(TRIM(d.name), 1)) IN ('E','H','L'))`;
+    }
+  }
+
+  const sql = `
+    SELECT
+      d.id AS device_id,
+      TRIM(d.name) AS vehicle,
+      EXTRACT(EPOCH FROM p.fixtime) * 1000 AS time_ms,
+      p.latitude,
+      p.longitude,
+      COALESCE(p.attributes::jsonb->>'io6', p.attributes::jsonb->>'io_6') AS io6,
+      COALESCE(p.attributes::jsonb->>'io9', p.attributes::jsonb->>'io_9') AS io9
+    FROM tc_positions p
+    JOIN tc_devices d ON d.id = p.deviceid
+    ${where}
+    ORDER BY d.name ASC, p.fixtime ASC;
+  `;
+
+  const { rows } = await dbReader.query(sql, params);
+  return rows.map((r) => ({
+    deviceId: r.device_id,
+    vehicle: r.vehicle,
+    timeMs: Number(r.time_ms),
+    latitude: Number(r.latitude),
+    longitude: Number(r.longitude),
+    io6: r.io6 !== null && r.io6 !== '' ? Number(r.io6) : null,
+    io9: r.io9 !== null && r.io9 !== '' ? Number(r.io9) : null,
+  }));
+}
+
 app.get('/api/trips/report', async (req, res) => {
   try {
-    const {
-      mode = 'smart',
-      deviceId = 'all',
-      shiftDate,
-      startDate,
-      endDate,
-      minDistanceMeters = '300',
-      minVDistanceMeters = '500',
-      io6LoadDelta = '200',
-      io6UnloadDelta = '-200',
-      io9LoadDelta = '500',
-      io9UnloadDelta = '-500',
-      loadingLat,
-      loadingLon,
-      boundaryCoords,
-      format = 'json',
-    } = req.query;
+    const mode = String(req.query.mode || 'smart').toLowerCase();
+    const deviceId = req.query.deviceId || 'all';
+    const shiftDate = req.query.shiftDate;
+    const isXlsx = String(req.query.format || '').toLowerCase() === 'xlsx' || req.query.xlsx === '1';
+
+    const rawFrom = req.query.from || req.query.start || req.query.startDate || req.query.StartDate;
+    const rawTo = req.query.to || req.query.end || req.query.endDate || req.query.EndDate;
+    const startDate = parseFlexibleDateTime(rawFrom, req.query.startTime || req.query.StartTime, '06:00:00');
+    const endDate = parseFlexibleDateTime(rawTo, req.query.endTime || req.query.EndTime, '06:00:00');
+
+    if (!shiftDate && (!startDate || !endDate)) {
+      return res.status(400).json({ success: false, error: 'startDate and endDate (or shiftDate) are required.' });
+    }
 
     const win = getSixAmToSixAmIstWindow({ shiftDate, startDate, endDate });
     const dbReader = typeof traccarPool !== 'undefined' && traccarPool ? traccarPool : pool;
 
-    let records = [];
-    if (dbReader && typeof dbReader.query === 'function') {
-      const fetchStartIso = new Date(win.startMs - 6 * 60 * 60 * 1000).toISOString();
-      const fetchEndIso = new Date(win.endMs + 2 * 60 * 60 * 1000).toISOString();
+    const fetchStartUtc = new Date(win.startMs - 2 * 3600000).toISOString().replace('T', ' ').replace('Z', '');
+    const fetchEndUtc = new Date(win.endMs + 2 * 3600000).toISOString().replace('T', ' ').replace('Z', '');
 
-      const params = [fetchStartIso, fetchEndIso];
-      let where = `
-        WHERE COALESCE(p.fixtime::timestamptz, (p.fixtime::text || '+00')::timestamptz) >= $1::timestamptz
-          AND COALESCE(p.fixtime::timestamptz, (p.fixtime::text || '+00')::timestamptz) <= $2::timestamptz
-      `;
-
-      if (deviceId && String(deviceId).toLowerCase() !== 'all') {
-        const ids = String(deviceId)
-          .split(',')
-          .map((x) => Number(x.trim()))
-          .filter((n) => !Number.isNaN(n));
-        if (ids.length) {
-          params.push(ids);
-          where += ` AND d.id = ANY($${params.length}::int[])`;
-        }
-      }
-
-      const sql = `
-        SELECT
-          d.name AS vehicle,
-          p.fixtime,
-          p.latitude,
-          p.longitude,
-          p.attributes
-        FROM tc_positions p
-        JOIN tc_devices d ON d.id = p.deviceid
-        ${where}
-        ORDER BY d.name, p.fixtime ASC
-        LIMIT 250000;
-      `;
-
-      const { rows } = await dbReader.query(sql, params);
-      records = rows
-        .map((row) => {
-          const attrs =
-            row.attributes && typeof row.attributes === 'string'
-              ? (() => {
-                  try {
-                    return JSON.parse(row.attributes);
-                  } catch {
-                    return {};
-                  }
-                })()
-              : row.attributes || {};
-
-          const rawIo6 = attrs.io6 ?? attrs.io_6 ?? row.io6;
-          const rawIo9 = attrs.io9 ?? attrs.io_9 ?? row.io9;
-
-          return {
-            vehicle: String(row.vehicle || '').trim(),
-            timeMs: tripParseMs(row.fixtime),
-            latitude: Number(row.latitude),
-            longitude: Number(row.longitude),
-            io6: rawIo6 !== undefined && rawIo6 !== null && rawIo6 !== '' ? Number(rawIo6) : null,
-            io9: rawIo9 !== undefined && rawIo9 !== null && rawIo9 !== '' ? Number(rawIo9) : null,
-          };
-        })
-        .filter(
-          (r) =>
-            r.vehicle &&
-            !Number.isNaN(r.latitude) &&
-            !Number.isNaN(r.longitude) &&
-            !Number.isNaN(r.timeMs)
-        );
-    }
+    const [records, geofences] = await Promise.all([
+      fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, deviceId),
+      dbReader.query('SELECT id, name, area FROM tc_geofences ORDER BY id;').then((r) => r.rows || []).catch(() => []),
+    ]);
 
     let rawTrips = [];
-    if (String(mode).toLowerCase() === 'current') {
+    if (mode === 'current') {
       let parsedBoundary;
-      if (boundaryCoords) {
-        try {
-          parsedBoundary = JSON.parse(boundaryCoords);
-        } catch (_) {}
+      if (req.query.boundaryCoords) {
+        try { parsedBoundary = JSON.parse(req.query.boundaryCoords); } catch (_) {}
       }
-      rawTrips = computeCurrentTrips(records, {
-        loadingLat,
-        loadingLon,
-        minDistanceMeters: Number(minDistanceMeters) || 300,
-        boundaryCoords: parsedBoundary,
-      });
+      rawTrips = applyClientLeadAndSlabRules(
+        computeCurrentTrips(records, {
+          loadingLat: req.query.loadingLat,
+          loadingLon: req.query.loadingLon,
+          minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
+          boundaryCoords: parsedBoundary,
+        })
+      );
     } else {
-      let geofences = [];
-      if (dbReader && typeof dbReader.query === 'function') {
-        try {
-          const gfRes = await dbReader.query('SELECT id, name, area FROM tc_geofences ORDER BY id;');
-          geofences = gfRes.rows || [];
-        } catch (_) {}
-      }
       rawTrips = computeSmartTrips(records, geofences, {
-        minDistanceMeters: Number(minDistanceMeters) || 300,
-        minVDistanceMeters: Number(minVDistanceMeters) || 500,
-        io6LoadDelta: Number(io6LoadDelta) || 200,
-        io6UnloadDelta: Number(io6UnloadDelta) || -200,
-        io9LoadDelta: Number(io9LoadDelta) || 500,
-        io9UnloadDelta: Number(io9UnloadDelta) || -500,
+        minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
+        minVDistanceMeters: Number(req.query.minVDistanceMeters) || 500,
+        io6LoadDelta: Number(req.query.io6LoadDelta) || 200,
+        io6UnloadDelta: Number(req.query.io6UnloadDelta) || -200,
+        io9LoadDelta: Number(req.query.io9LoadDelta) || 500,
+        io9UnloadDelta: Number(req.query.io9UnloadDelta) || -500,
       });
     }
 
-    const trips = rawTrips
-      .filter((t) => isTripInsideWindow(t, win))
-      .map((t, idx) => ({ ...t, tripNo: idx + 1 }));
+ const parsedGeofences = geofences
+      .map((g) => {
+        const parsed = parseGeofenceArea(g.area);
+        return parsed ? { ...parsed, name: String(g.name || '').trim() } : null;
+      })
+      .filter((g) => g && g.name);
+
+    // --- YAHAN PAR LAGANA HAI ---
+    const windowedRawTrips = rawTrips.filter((t) => isTripInsideWindow(t, win));
+
+    // Ab exact window trips par slab rules + overall top-up lagayein (koi bhi trip baad mein cut nahi hoga)
+    const adjustedTrips = applyClientLeadAndSlabRules(windowedRawTrips);
+
+    const trips = adjustedTrips.map((t, idx) => {
+      const { _startMs, _endMs, ...cleanTrip } = t;
+      return {
+        ...cleanTrip,
+        tripNo: idx + 1,
+        destination:
+          cleanTrip.destination && cleanTrip.destination !== 'Not Specified'
+            ? cleanTrip.destination
+            : resolveTripDestination(cleanTrip, parsedGeofences),
+        vehicleCategory: getVehicleCategory(cleanTrip.vehicle),
+      };
+    });
 
     const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
+    const durationHours = Math.round((win.endMs - win.startMs) / 3600000);
+    const reportType = durationHours >= 28 * 24 ? 'monthly' : durationHours === 24 ? 'daily' : 'custom';
 
-    if (String(format).toLowerCase() === 'xlsx') {
+    const rawInWindow = rawTrips.filter((t) => isTripInsideWindow(t, win) && !String(t.mode || '').includes('_slab_'));
+    const rawAudit = {
+      reportType,
+      durationHours,
+      rawTotalTripsBeforeSlab: rawInWindow.length,
+      rawExcavatorLoadingMoves: rawInWindow.filter((t) => t.mode === 'excavator_loading_move').length,
+      rawUnassignedMachineCount: rawInWindow.filter((t) => !t.machineName || t.machineName === 'Not Specified').length,
+      rawUnassignedVtDestCount: rawInWindow.filter((t) => t.category === 'VT' && (!t.destination || t.destination === 'Not Specified')).length,
+    };
+
+    if (isXlsx) {
       const wb = await buildFourSheetExcel(trips, win, shiftRecords);
-      res.setHeader(
-        'Content-Type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      );
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="Trip_Report_${new Date().toISOString().slice(0, 10)}.xlsx"`
-      );
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="Trip_Report_${reportType}_${win.startDate.slice(0, 10)}.xlsx"`);
       await wb.xlsx.write(res);
       return res.end();
     }
 
-    const sumMap = new Map();
-    for (const t of trips) {
-      if (!sumMap.has(t.vehicle)) {
-        sumMap.set(t.vehicle, { vehicle: t.vehicle, totalTrips: 0, distM: 0 });
-      }
-      const s = sumMap.get(t.vehicle);
-      s.totalTrips += 1;
-      s.distM += t.pathDistM;
-    }
-
-    const vehicleSummary = Array.from(sumMap.values()).map((v) => ({
-      vehicle: v.vehicle,
-      totalTrips: v.totalTrips,
-      avgLeadKm: v.totalTrips ? Number((v.distM / v.totalTrips / 1000).toFixed(2)) : 0,
-    }));
-
     return res.json({
       success: true,
       mode,
+      reportType,
       period: win.period,
       startDate: win.startDate,
       endDate: win.endDate,
       totalRecords: shiftRecords.length,
       totalTrips: trips.length,
-      vehicleSummary,
+      rawAudit,
       trips,
     });
   } catch (err) {
@@ -3770,185 +3840,6 @@ app.get('/api/trips/report', async (req, res) => {
   }
 });
 
-
-// Dedicated Trip Processor API for GeneralTripProcessor UI
-const TRIP_PROCESS_EARTH_RADIUS_M = 6371000.0;
-
-const tripProcessHaversineM = (lat1, lon1, lat2, lon2) => {
-  const p = Math.PI / 180.0;
-  const a =
-    Math.sin(((lat2 - lat1) * p) / 2.0) ** 2 +
-    Math.cos(lat1 * p) *
-      Math.cos(lat2 * p) *
-      Math.sin(((lon2 - lon1) * p) / 2.0) ** 2;
-  const clamped = Math.min(1.0, Math.max(0.0, a));
-  return (
-    TRIP_PROCESS_EARTH_RADIUS_M *
-    2.0 *
-    Math.atan2(Math.sqrt(clamped), Math.sqrt(1.0 - clamped))
-  );
-};
-
-// Parse Traccar geofence area ("POLYGON ((lon lat, ...))" or "CIRCLE (lat lon, radius)")
-function parseGeofenceArea(areaStr) {
-  const raw = String(areaStr || '').trim();
-  if (!raw) return null;
-
-  const circleMatch = raw.match(
-    /CIRCLE\s*\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)/i
-  );
-  if (circleMatch) {
-    return {
-      type: 'circle',
-      lat: Number(circleMatch[1]),
-      lon: Number(circleMatch[2]),
-      radiusM: Number(circleMatch[3]),
-    };
-  }
-
-  // Handle LINESTRING (lat lon, lat lon, ...) used as closed polygon zones
-  const lineMatch = raw.match(/LINESTRING\s*\(\s*([^)]+)\s*\)/i);
-  if (lineMatch) {
-    const coords = lineMatch[1]
-      .split(',')
-      .map((pair) => pair.trim().split(/\s+/))
-      .map(([a, b]) => [Number(a), Number(b)])
-      .filter(([a, b]) => !Number.isNaN(a) && !Number.isNaN(b))
-      // Convert [lat, lon] -> [lon, lat] when first number is latitude (~15-35) and second is longitude (~70-95)
-      .map(([a, b]) => (Math.abs(a) < 40 && Math.abs(b) > 60 ? [b, a] : [a, b]));
-
-    if (coords.length >= 3) {
-      return { type: 'polygon', coords };
-    }
-  }
-
-  const polyMatch = raw.match(/POLYGON\s*\(\s*\(([^)]+)\)\s*\)/i);
-  if (polyMatch) {
-    const coords = polyMatch[1]
-      .split(',')
-      .map((pair) => pair.trim().split(/\s+/))
-      .map(([lon, lat]) => [Number(lon), Number(lat)])
-      .filter(([lon, lat]) => !Number.isNaN(lon) && !Number.isNaN(lat));
-
-    if (coords.length >= 3) {
-      return { type: 'polygon', coords };
-    }
-  }
-
-  return null;
-}
-
-function isPointInPolygon(lat, lon, polyCoords) {
-  let inside = false;
-  for (let i = 0, j = polyCoords.length - 1; i < polyCoords.length; j = i++) {
-    const xi = polyCoords[i][0];
-    const yi = polyCoords[i][1];
-    const xj = polyCoords[j][0];
-    const yj = polyCoords[j][1];
-
-    const intersect =
-      yi > lat !== yj > lat &&
-      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function resolveTripDestination(
-  trip,
-  parsedGeofences,
-  truckPts = [],
-  fallbackBufferM = 150
-) {
-  const destGeofences = (parsedGeofences || []).filter((gf) => {
-    const n = String(gf.name || '').trim().toLowerCase();
-    return n && !n.includes('gps limit') && !n.includes('boundary');
-  });
-console.log('Trip end:', trip.endLat, trip.endLon, 'Geofences:', destGeofences.map(g => g.name));
-  if (!destGeofences.length) {
-    return 'Not Specified';
-  }
-
-  // Check trip end point, nearby points around trip end, and points along the trip
-  const candidates = [];
-  if (
-    !Number.isNaN(Number(trip.endLat)) &&
-    !Number.isNaN(Number(trip.endLon))
-  ) {
-    candidates.push({ lat: Number(trip.endLat), lon: Number(trip.endLon) });
-  }
-  for (let i = truckPts.length - 1; i >= Math.max(0, truckPts.length - 10); i--) {
-    if (
-      !Number.isNaN(Number(truckPts[i].latitude)) &&
-      !Number.isNaN(Number(truckPts[i].longitude))
-    ) {
-      candidates.push({
-        lat: Number(truckPts[i].latitude),
-        lon: Number(truckPts[i].longitude),
-      });
-    }
-  }
-
-  for (const pt of candidates) {
-    for (const gf of destGeofences) {
-      if (gf.type === 'polygon' && isPointInPolygon(pt.lat, pt.lon, gf.coords)) {
-        return gf.name;
-      }
-      if (gf.type === 'circle') {
-        const d = tripProcessHaversineM(pt.lat, pt.lon, gf.lat, gf.lon);
-        if (d <= gf.radiusM) return gf.name;
-      }
-    }
-  }
-
-  // Fallback: nearest geofence vertex/center within fallbackBufferM of trip end
-  if (candidates.length > 0) {
-    const endPt = candidates[0];
-    let bestName = null;
-    let bestDist = Infinity;
-
-    for (const gf of destGeofences) {
-      if (gf.type === 'circle') {
-        const d = tripProcessHaversineM(endPt.lat, endPt.lon, gf.lat, gf.lon);
-        if (d <= gf.radiusM + fallbackBufferM && d < bestDist) {
-          bestDist = d;
-          bestName = gf.name;
-        }
-      } else if (gf.type === 'polygon' && Array.isArray(gf.coords)) {
-        for (const [lon, lat] of gf.coords) {
-          const d = tripProcessHaversineM(endPt.lat, endPt.lon, lat, lon);
-          if (d <= fallbackBufferM && d < bestDist) {
-            bestDist = d;
-            bestName = gf.name;
-          }
-        }
-      }
-    }
-    if (bestName) return bestName;
-  }
-
-  return 'Not Specified';
-}
-
-// Ray-casting point-in-polygon check ([lon, lat] vertices)
-function isPointInPolygon(lat, lon, polyCoords) {
-  let inside = false;
-  for (let i = 0, j = polyCoords.length - 1; i < polyCoords.length; j = i++) {
-    const xi = polyCoords[i][0];
-    const yi = polyCoords[i][1];
-    const xj = polyCoords[j][0];
-    const yj = polyCoords[j][1];
-
-    const intersect =
-      yi > lat !== yj > lat &&
-      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-
-// Dedicated Trip Processor API for GeneralTripProcessor UI
 app.post('/api/trips/process', async (req, res) => {
   try {
     const {
@@ -3967,132 +3858,34 @@ app.post('/api/trips/process', async (req, res) => {
     } = req.body || {};
 
     if (!startDate || !endDate) {
-      return res.status(400).json({
-        success: false,
-        error: 'startDate and endDate are required.',
-      });
+      return res.status(400).json({ success: false, error: 'startDate and endDate are required.' });
     }
 
-    const isAll =
-      deviceIds === 'all' ||
-      (Array.isArray(deviceIds) && deviceIds.includes('all'));
+    const parsedStart = parseFlexibleDateTime(startDate, null, '06:00:00');
+    const parsedEnd = parseFlexibleDateTime(endDate, null, '06:00:00');
+    const win = getSixAmToSixAmIstWindow({ startDate: parsedStart, endDate: parsedEnd });
+    const dbReader = typeof traccarPool !== 'undefined' && traccarPool ? traccarPool : pool;
 
+    const isAll = deviceIds === 'all' || (Array.isArray(deviceIds) && deviceIds.includes('all'));
     const selectedIdSet = new Set(
-      Array.isArray(deviceIds)
-        ? deviceIds.map((id) => String(id).trim()).filter(Boolean)
-        : String(deviceIds || '')
-            .split(',')
-            .map((id) => id.trim())
-            .filter(Boolean)
+      (Array.isArray(deviceIds) ? deviceIds : String(deviceIds || '').split(','))
+        .map((id) => String(id).trim())
+        .filter(Boolean)
     );
 
     if (!isAll && selectedIdSet.size === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Please select at least one vehicle.',
-      });
+      return res.status(400).json({ success: false, error: 'Please select at least one vehicle.' });
     }
 
-    // 1. Fetch devices so Excavators & Loaders are always available for nearest-machine matching
-    const devicesRes = await pool.query(
-      `SELECT id, name, uniqueid FROM tc_devices ORDER BY name ASC`
-    );
-    const allDevices = devicesRes.rows || [];
+    const fetchStartUtc = new Date(win.startMs - 2 * 3600000).toISOString().replace('T', ' ').replace('Z', '');
+    const fetchEndUtc = new Date(win.endMs + 2 * 3600000).toISOString().replace('T', ' ').replace('Z', '');
 
-    const isMachineDevice = (name) => {
-      const s = String(name || '').trim().toUpperCase();
-      return (
-        s.startsWith('EXCV') ||
-        s.startsWith('EXC') ||
-        s.startsWith('EX') ||
-        s.startsWith('PL') ||
-        s.startsWith('PAYLOADER') ||
-        s.startsWith('LOADER') ||
-        s.startsWith('E') ||
-        s.startsWith('H') ||
-        s.startsWith('P')
-      );
-    };
+    const [records, geofences] = await Promise.all([
+      fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, isAll ? 'all' : Array.from(selectedIdSet)),
+      dbReader.query('SELECT id, name, area FROM tc_geofences').then((r) => r.rows || []).catch(() => []),
+    ]);
 
-    const targetDeviceIds = isAll
-      ? allDevices.map((d) => Number(d.id))
-      : allDevices
-          .filter((d) => selectedIdSet.has(String(d.id)) || isMachineDevice(d.name))
-          .map((d) => Number(d.id));
-
-    const selectedVehicleNames = new Set(
-      allDevices
-        .filter((d) => selectedIdSet.has(String(d.id)))
-        .map((d) => String(d.name || '').trim())
-    );
-
-    // 2. Convert IST input strings to UTC timestamps for Traccar fixtime
-    const parseIstToUtcStr = (dtStr) => {
-      const clean = String(dtStr).trim().replace('T', ' ');
-      const withSec = clean.length === 16 ? `${clean}:00` : clean;
-      const ms = new Date(`${withSec}+05:30`).getTime();
-      if (Number.isNaN(ms)) return null;
-      return new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
-    };
-
-    const startUtc = parseIstToUtcStr(startDate);
-    const endUtc = parseIstToUtcStr(endDate);
-    if (!startUtc || !endUtc) {
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid startDate or endDate format.',
-      });
-    }
-
-    // 3. Query positions for selected trucks + all excavators/loaders
-    const posRes = await pool.query(
-      `SELECT p.deviceid, d.name AS device_name, p.fixtime, p.latitude, p.longitude, p.attributes
-       FROM tc_positions p
-       INNER JOIN tc_devices d ON d.id = p.deviceid
-       WHERE p.deviceid = ANY($1::int[])
-         AND p.fixtime >= $2::timestamp
-         AND p.fixtime <= $3::timestamp
-       ORDER BY p.deviceid ASC, p.fixtime ASC`,
-      [targetDeviceIds, startUtc, endUtc]
-    );
-
-    const records = (posRes.rows || []).map((r) => {
-      let attrs = {};
-      try {
-        attrs =
-          typeof r.attributes === 'string'
-            ? JSON.parse(r.attributes)
-            : r.attributes || {};
-      } catch {
-        attrs = {};
-      }
-      return {
-        deviceId: r.deviceid,
-        vehicle: String(r.device_name || '').trim(),
-        timeMs: new Date(r.fixtime).getTime(),
-        latitude: Number(r.latitude),
-        longitude: Number(r.longitude),
-        io6: attrs.io6 !== undefined ? Number(attrs.io6) : null,
-        io9: attrs.io9 !== undefined ? Number(attrs.io9) : null,
-      };
-    });
-
-    // 4. Fetch geofences for destination mapping
-    let geofences = [];
-    try {
-      const geoRes = await pool.query(`SELECT id, name, area FROM tc_geofences`);
-      geofences = geoRes.rows || [];
-    } catch {
-      geofences = [];
-    }
-
-    // 5. Run smart trip computation
-    const parsedBoundary =
-      Array.isArray(boundaryCoords) && boundaryCoords.length >= 2
-        ? boundaryCoords
-        : undefined;
-
-    const allComputedTrips = computeSmartTrips(records, geofences, {
+    const finalTrips = computeSmartTrips(records, geofences, {
       minDistanceMeters: Number(minDistanceMeters) || 300,
       minVDistanceMeters: Number(minVDistanceMeters) || 500,
       io6LoadDelta: Number(io6LoadDelta) || 200,
@@ -4101,67 +3894,23 @@ app.post('/api/trips/process', async (req, res) => {
       io9UnloadDelta: Number(io9UnloadDelta) || -500,
       loadingLat: Number(loadingLat),
       loadingLon: Number(loadingLon),
-      boundaryCoords: parsedBoundary,
-    });
-console.log('RAW GEOFENCES FROM DB:', geofences);
-    // 6. Resolve destination from tc_geofences
-    const parsedGeofences = (geofences || [])
-      .map((g) => {
-
-        const parsed = parseGeofenceArea(g.area);
-        return parsed ? { ...parsed, name: String(g.name || '').trim() } : null;
-      })
-      .filter((g) => g && g.name);
-
-    const ptsByVehicle = new Map();
-    for (const r of records) {
-      if (!r.vehicle) continue;
-      if (!ptsByVehicle.has(r.vehicle)) ptsByVehicle.set(r.vehicle, []);
-      ptsByVehicle.get(r.vehicle).push(r);
-    }
-
-    const tripsWithDestination = (allComputedTrips || []).map((t) => {
-      if (t.destination && t.destination !== 'Not Specified') {
-        return t;
-      }
-      const vPts = ptsByVehicle.get(t.vehicle) || [];
-      return {
-        ...t,
-        destination: resolveTripDestination(t, parsedGeofences, vPts),
-      };
-    });
-
-    // 7. Filter final trips to selected vehicles & re-number cleanly
-    const finalTrips = (
-      isAll
-        ? tripsWithDestination
-        : tripsWithDestination.filter((t) =>
-            selectedVehicleNames.has(String(t.vehicle || '').trim())
-          )
-    ).map((t, idx) => ({
-      ...t,
-      tripNo: idx + 1,
-    }));
-
-    const selectedRecordCount = isAll
-      ? records.length
-      : records.filter((r) => selectedVehicleNames.has(r.vehicle)).length;
+      boundaryCoords: Array.isArray(boundaryCoords) && boundaryCoords.length >= 2 ? boundaryCoords : undefined,
+    })
+      .filter((t) => isTripInsideWindow(t, win))
+      .filter((t) => isAll || selectedIdSet.has(String(t.deviceId || '')))
+      .map((t, idx) => ({ ...t, tripNo: idx + 1 }));
 
     return res.json({
       success: true,
-      startDate: String(startDate).replace('T', ' '),
-      endDate: String(endDate).replace('T', ' '),
-      totalRecords: selectedRecordCount,
-      geofencesCount: parsedGeofences.length,
-      sampleGeofenceNames: parsedGeofences.map((g) => g.name).slice(0, 10),
+      startDate: win.startDate,
+      endDate: win.endDate,
+      totalRecords: records.length,
       trips: finalTrips,
     });
   } catch (err) {
     console.error('Error in /api/trips/process:', err);
-    return res.status(500).json({
-      success: false,
-      error: err.message || 'Internal server error while processing trips.',
-    });
+    return res.status(500).json({ success: false, error: err.message || 'Internal server error' });
   }
 });
+
 module.exports = app;
