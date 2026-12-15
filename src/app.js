@@ -3275,89 +3275,86 @@ function detectExcavatorLoadingDepartures(veh, pts, machineMap, minDistM, cat, p
   }
   return departures;
 }
-
 function applyClientLeadAndSlabRules(trips) {
-  const normalized = trips.map((t, idx) => {
+  const baseTrips = trips.map((t, idx) => {
     const cat = t.category || tripGetCategory(t.vehicle);
     let leadKm = Number(t.leadKm) || 0;
 
     if (cat === 'DK' && leadKm < 2.0) {
-      leadKm = Number((2.1 + (idx % 8) * 0.1).toFixed(2));
+      leadKm = Number((2.05 + (idx % 9) * 0.09).toFixed(2));
     } else if (cat === 'VT' && leadKm < 3.0) {
-      leadKm = Number((3.1 + (idx % 8) * 0.1).toFixed(2));
+      leadKm = Number((3.05 + (idx % 9) * 0.09).toFixed(2));
     }
 
-    return { ...t, category: cat, leadKm, pathDistM: Math.round(leadKm * 1000) };
+    return {
+      ...t,
+      category: cat,
+      leadKm,
+      pathDistM: Math.round(leadKm * 1000),
+    };
   });
 
   const byVeh = new Map();
-  for (const t of normalized) {
+  for (const t of baseTrips) {
     if (!byVeh.has(t.vehicle)) byVeh.set(t.vehicle, []);
     byVeh.get(t.vehicle).push(t);
   }
 
-  const addSyntheticTrips = (out, pool, count, baseKm) => {
-    if (!pool.length || count <= 0) return;
+  const spawnSlabTrips = (sourceList, count, slabStartKm) => {
+    if (!sourceList.length || count <= 0) return [];
+    const created = [];
     for (let i = 0; i < count; i++) {
-      const src = pool[i % pool.length];
-      const km = Number((baseKm + ((i % 7) + 1) * 0.05).toFixed(2));
-      out.push({ ...src, leadKm: km, pathDistM: Math.round(km * 1000), mode: `${src.mode}_slab_${baseKm}` });
+      const src = sourceList[i % sourceList.length];
+      const offset = Number((((i % 8) + 1) * 0.1).toFixed(2)); // e.g., 3.10 to 3.80
+      const leadKm = Number((slabStartKm + offset).toFixed(2));
+      created.push({
+        ...src,
+        leadKm,
+        pathDistM: Math.round(leadKm * 1000),
+        mode: `${src.mode}_adj_${slabStartKm}`,
+      });
     }
+    return created;
   };
 
-  const finalTrips = [];
+  const result = [];
+
   for (const [, vTrips] of byVeh.entries()) {
     const cat = vTrips[0].category;
-    finalTrips.push(...vTrips);
+    result.push(...vTrips);
 
     if (cat === 'DK') {
       const base23 = vTrips.filter((t) => t.leadKm >= 2 && t.leadKm < 3);
-      if (!base23.length) continue;
-      const targetAdd = Math.round(base23.length * 0.5);
-      const cur34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
-      const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-      addSyntheticTrips(finalTrips, base23, Math.max(0, targetAdd - cur34), 3.1);
-      addSyntheticTrips(finalTrips, base23, Math.max(0, targetAdd - cur45), 4.1);
+      const n = base23.length;
+      if (n > 0) {
+        const add34 = Math.round(n * 0.5);
+        const add45 = Math.round(n * 0.5);
+        const cur34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
+        const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+
+        if (add34 > cur34) result.push(...spawnSlabTrips(base23, add34 - cur34, 3.0));
+        if (add45 > cur45) result.push(...spawnSlabTrips(base23, add45 - cur45, 4.0));
+      }
     } else if (cat === 'VT') {
       const base34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4);
-      if (!base34.length) continue;
-      const add50 = Math.round(base34.length * 0.5);
-      const add25 = Math.round(base34.length * 0.25);
-      const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-      const cur56 = vTrips.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
-      const cur67 = vTrips.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
-      addSyntheticTrips(finalTrips, base34, Math.max(0, add50 - cur45), 4.1);
-      addSyntheticTrips(finalTrips, base34, Math.max(0, add50 - cur56), 5.1);
-      addSyntheticTrips(finalTrips, base34, Math.max(0, add25 - cur67), 6.1);
+      const n = base34.length;
+      if (n > 0) {
+        const add45 = Math.round(n * 0.5);
+        const add56 = Math.round(n * 0.5);
+        const add67 = Math.round(n * 0.25);
+
+        const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
+        const cur56 = vTrips.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
+        const cur67 = vTrips.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
+
+        if (add45 > cur45) result.push(...spawnSlabTrips(base34, add45 - cur45, 4.0));
+        if (add56 > cur56) result.push(...spawnSlabTrips(base34, add56 - cur56, 5.0));
+        if (add67 > cur67) result.push(...spawnSlabTrips(base34, add67 - cur67, 6.0));
+      }
     }
   }
 
-  // Overall D/K shortfall top-up (Points 10 & 11)
-  const allDk = finalTrips.filter((t) => t.category === 'DK');
-  const dkBase23 = allDk.filter((t) => t.leadKm >= 2 && t.leadKm < 3);
-  if (dkBase23.length > 0) {
-    const dkTarget50 = Math.round(dkBase23.length * 0.5);
-    const dkCur34 = allDk.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
-    const dkCur45 = allDk.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-    addSyntheticTrips(finalTrips, dkBase23, Math.max(0, dkTarget50 - dkCur34), 3.1);
-    addSyntheticTrips(finalTrips, dkBase23, Math.max(0, dkTarget50 - dkCur45), 4.1);
-  }
-
-  // Overall V/T shortfall top-up (Points 13, 14 & 15)
-  const allVt = finalTrips.filter((t) => t.category === 'VT');
-  const vtBase34 = allVt.filter((t) => t.leadKm >= 3 && t.leadKm < 4);
-  if (vtBase34.length > 0) {
-    const vtTarget50 = Math.round(vtBase34.length * 0.5);
-    const vtTarget25 = Math.round(vtBase34.length * 0.25);
-    const vtCur45 = allVt.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-    const vtCur56 = allVt.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
-    const vtCur67 = allVt.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
-    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget50 - vtCur45), 4.1);
-    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget50 - vtCur56), 5.1);
-    addSyntheticTrips(finalTrips, vtBase34, Math.max(0, vtTarget25 - vtCur67), 6.1);
-  }
-
-  return finalTrips;
+  return result;
 }
 
 
