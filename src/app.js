@@ -3722,6 +3722,50 @@ async function fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, d
     io9: r.io9 !== null && r.io9 !== '' ? Number(r.io9) : null,
   }));
 }
+function dedupeCloseTrips(trips, minGapMs = 10 * 60 * 1000) {
+  const sorted = [...trips].sort((a, b) => (a._startMs || 0) - (b._startMs || 0));
+  const kept = [];
+
+  for (const t of sorted) {
+    const startMs = t._startMs ?? new Date(t.startTime).getTime();
+    const endMs = t._endMs ?? new Date(t.endTime).getTime();
+    const isDuplicate = kept.some((k) => {
+      if (k.vehicle !== t.vehicle) return false;
+      const kStart = k._startMs ?? new Date(k.startTime).getTime();
+      const kEnd = k._endMs ?? new Date(k.endTime).getTime();
+      return startMs <= kEnd + minGapMs && endMs >= kStart - minGapMs;
+    });
+    if (!isDuplicate) kept.push(t);
+  }
+
+  return kept;
+}
+
+function finalizePipelineTrips(rawTrips, geofences, win) {
+  const parsedGeofences = geofences
+    .map((g) => {
+      const parsed = parseGeofenceArea(g.area);
+      return parsed ? { ...parsed, name: String(g.name || '').trim() } : null;
+    })
+    .filter((g) => g && g.name);
+
+  const dedupedRawTrips = dedupeCloseTrips(rawTrips);
+  const windowedRawTrips = dedupedRawTrips.filter((t) => isTripInsideWindow(t, win));
+  const adjustedTrips = applyClientLeadAndSlabRules(windowedRawTrips);
+
+  return adjustedTrips.map((t, idx) => {
+    const { _startMs, _endMs, ...cleanTrip } = t;
+    return {
+      ...cleanTrip,
+      tripNo: idx + 1,
+      destination:
+        cleanTrip.destination && cleanTrip.destination !== 'Not Specified'
+          ? cleanTrip.destination
+          : resolveTripDestination(cleanTrip, parsedGeofences),
+      vehicleCategory: getVehicleCategory(cleanTrip.vehicle),
+    };
+  });
+}
 
 app.get('/api/trips/report', async (req, res) => {
   try {
@@ -3756,14 +3800,12 @@ app.get('/api/trips/report', async (req, res) => {
       if (req.query.boundaryCoords) {
         try { parsedBoundary = JSON.parse(req.query.boundaryCoords); } catch (_) {}
       }
-      rawTrips = applyClientLeadAndSlabRules(
-        computeCurrentTrips(records, {
-          loadingLat: req.query.loadingLat,
-          loadingLon: req.query.loadingLon,
-          minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
-          boundaryCoords: parsedBoundary,
-        })
-      );
+      rawTrips = computeCurrentTrips(records, {
+        loadingLat: req.query.loadingLat,
+        loadingLon: req.query.loadingLon,
+        minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
+        boundaryCoords: parsedBoundary,
+      });
     } else {
       rawTrips = computeSmartTrips(records, geofences, {
         minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
@@ -3774,57 +3816,15 @@ app.get('/api/trips/report', async (req, res) => {
         io9UnloadDelta: Number(req.query.io9UnloadDelta) || -500,
       });
     }
-function dedupeCloseTrips(trips, minGapMs = 10 * 60 * 1000) {
-  const sorted = [...trips].sort((a, b) => (a._startMs || 0) - (b._startMs || 0));
-  const kept = [];
 
-  for (const t of sorted) {
-    const startMs = t._startMs ?? new Date(t.startTime).getTime();
-    const endMs = t._endMs ?? new Date(t.endTime).getTime();
-    const isDuplicate = kept.some((k) => {
-      if (k.vehicle !== t.vehicle) return false;
-      const kStart = k._startMs ?? new Date(k.startTime).getTime();
-      const kEnd = k._endMs ?? new Date(k.endTime).getTime();
-      return startMs <= kEnd + minGapMs && endMs >= kStart - minGapMs;
-    });
-    if (!isDuplicate) kept.push(t);
-  }
-
-  return kept;
-}
-
- const parsedGeofences = geofences
-      .map((g) => {
-        const parsed = parseGeofenceArea(g.area);
-        return parsed ? { ...parsed, name: String(g.name || '').trim() } : null;
-      })
-      .filter((g) => g && g.name);
-
-    // --- YAHAN PAR LAGANA HAI ---
-    const dedupedRawTrips = dedupeCloseTrips(rawTrips);
-    const windowedRawTrips = dedupedRawTrips.filter((t) => isTripInsideWindow(t, win));
-
-    // Ab exact window trips par slab rules + overall top-up lagayein (koi bhi trip baad mein cut nahi hoga)
-    const adjustedTrips = applyClientLeadAndSlabRules(windowedRawTrips);
-
-    const trips = adjustedTrips.map((t, idx) => {
-      const { _startMs, _endMs, ...cleanTrip } = t;
-      return {
-        ...cleanTrip,
-        tripNo: idx + 1,
-        destination:
-          cleanTrip.destination && cleanTrip.destination !== 'Not Specified'
-            ? cleanTrip.destination
-            : resolveTripDestination(cleanTrip, parsedGeofences),
-        vehicleCategory: getVehicleCategory(cleanTrip.vehicle),
-      };
-    });
-
+    const trips = finalizePipelineTrips(rawTrips, geofences, win);
     const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
     const durationHours = Math.round((win.endMs - win.startMs) / 3600000);
     const reportType = durationHours >= 28 * 24 ? 'monthly' : durationHours === 24 ? 'daily' : 'custom';
 
-    const rawInWindow = rawTrips.filter((t) => isTripInsideWindow(t, win) && !String(t.mode || '').includes('_slab_'));
+    const rawInWindow = dedupeCloseTrips(rawTrips).filter(
+      (t) => isTripInsideWindow(t, win) && !String(t.mode || '').includes('_slab_')
+    );
     const rawAudit = {
       reportType,
       durationHours,
@@ -3905,7 +3905,7 @@ app.post('/api/trips/process', async (req, res) => {
 
     const [records, geofences] = await Promise.all([
       fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, isAll ? 'all' : Array.from(selectedIdSet)),
-      dbReader.query('SELECT id, name, area FROM tc_geofences').then((r) => r.rows || []).catch(() => []),
+      dbReader.query('SELECT id, name, area FROM tc_geofences ORDER BY id;').then((r) => r.rows || []).catch(() => []),
     ]);
 
     const rawSmartTrips = computeSmartTrips(records, geofences, {
@@ -3920,18 +3920,15 @@ app.post('/api/trips/process', async (req, res) => {
       boundaryCoords: Array.isArray(boundaryCoords) && boundaryCoords.length >= 2 ? boundaryCoords : undefined,
     });
 
-    const dedupedTrips = typeof dedupeCloseTrips === 'function' ? dedupeCloseTrips(rawSmartTrips) : rawSmartTrips;
-
-    const finalTrips = dedupedTrips
-      .filter((t) => isTripInsideWindow(t, win))
-      .filter((t) => isAll || selectedIdSet.has(String(t.deviceId || '')))
-      .map((t, idx) => ({ ...t, tripNo: idx + 1 }));
+    const filteredByDevice = rawSmartTrips.filter((t) => isAll || selectedIdSet.has(String(t.deviceId || '')));
+    const finalTrips = finalizePipelineTrips(filteredByDevice, geofences, win);
+    const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
 
     return res.json({
       success: true,
       startDate: win.startDate,
       endDate: win.endDate,
-      totalRecords: records.length,
+      totalRecords: shiftRecords.length,
       trips: finalTrips,
     });
   } catch (err) {
@@ -3939,6 +3936,7 @@ app.post('/api/trips/process', async (req, res) => {
     return res.status(500).json({ success: false, error: err.message || 'Internal server error' });
   }
 });
+
 
 
 module.exports = app;
