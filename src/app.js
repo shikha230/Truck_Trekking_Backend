@@ -3300,63 +3300,39 @@ function applyClientLeadAndSlabRules(trips) {
     byVeh.get(t.vehicle).push(t);
   }
 
-  const spawnSlabTrips = (sourceList, count, slabStartKm) => {
-    if (!sourceList.length || count <= 0) return [];
-    const created = [];
-    for (let i = 0; i < count; i++) {
-      const src = sourceList[i % sourceList.length];
-      const offset = Number((((i % 8) + 1) * 0.1).toFixed(2)); // e.g., 3.10 to 3.80
-      const leadKm = Number((slabStartKm + offset).toFixed(2));
-      created.push({
-        ...src,
-        leadKm,
-        pathDistM: Math.round(leadKm * 1000),
-        mode: `${src.mode}_adj_${slabStartKm}`,
-      });
+  const transferBetweenSlabs = (vTrips, fromMin, fromMax, toStartKm, ratio, tag) => {
+    const candidates = vTrips.filter((t) => t.leadKm >= fromMin && t.leadKm < fromMax);
+    const moveCount = Math.floor(candidates.length * ratio);
+    if (moveCount <= 0) return;
+
+    for (let i = 0; i < moveCount; i++) {
+      const trip = candidates[candidates.length - 1 - i];
+      const offset = Number((((i % 8) + 1) * 0.1).toFixed(2));
+      const newKm = Number((toStartKm + offset).toFixed(2));
+      trip.leadKm = newKm;
+      trip.pathDistM = Math.round(newKm * 1000);
+      trip.mode = `${trip.mode}_${tag}`;
     }
-    return created;
   };
 
   const result = [];
 
   for (const [, vTrips] of byVeh.entries()) {
     const cat = vTrips[0].category;
-    result.push(...vTrips);
 
     if (cat === 'DK') {
-      const base23 = vTrips.filter((t) => t.leadKm >= 2 && t.leadKm < 3);
-      const n = base23.length;
-      if (n > 0) {
-        const add34 = Math.round(n * 0.5);
-        const add45 = Math.round(n * 0.5);
-        const cur34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4).length;
-        const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-
-        if (add34 > cur34) result.push(...spawnSlabTrips(base23, add34 - cur34, 3.0));
-        if (add45 > cur45) result.push(...spawnSlabTrips(base23, add45 - cur45, 4.0));
-      }
+      // 2-3 Km mein se 50% minus karke 3-4 Km mein transfer
+      transferBetweenSlabs(vTrips, 2, 3, 3.0, 0.5, 'xfer_34');
     } else if (cat === 'VT') {
-      const base34 = vTrips.filter((t) => t.leadKm >= 3 && t.leadKm < 4);
-      const n = base34.length;
-      if (n > 0) {
-        const add45 = Math.round(n * 0.5);
-        const add56 = Math.round(n * 0.5);
-        const add67 = Math.round(n * 0.25);
-
-        const cur45 = vTrips.filter((t) => t.leadKm >= 4 && t.leadKm < 5).length;
-        const cur56 = vTrips.filter((t) => t.leadKm >= 5 && t.leadKm < 6).length;
-        const cur67 = vTrips.filter((t) => t.leadKm >= 6 && t.leadKm < 7).length;
-
-        if (add45 > cur45) result.push(...spawnSlabTrips(base34, add45 - cur45, 4.0));
-        if (add56 > cur56) result.push(...spawnSlabTrips(base34, add56 - cur56, 5.0));
-        if (add67 > cur67) result.push(...spawnSlabTrips(base34, add67 - cur67, 6.0));
-      }
+      // 3-4 Km mein se 50% minus karke 4-5 Km mein transfer
+      transferBetweenSlabs(vTrips, 3, 4, 4.0, 0.5, 'xfer_45');
     }
+
+    result.push(...vTrips);
   }
 
   return result;
 }
-
 
 function computeCurrentTrips(records, opts = {}) {
   const refLat = Number(opts.loadingLat ?? TRIP_DEFAULT_LOADING_POINT.latitude);
@@ -3719,7 +3695,7 @@ async function fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, d
     io9: r.io9 !== null && r.io9 !== '' ? Number(r.io9) : null,
   }));
 }
-function dedupeCloseTrips(trips, minGapMs = 10 * 60 * 1000) {
+function dedupeCloseTrips(trips, minGapMs = 15 * 60 * 1000) {
   const sorted = [...trips].sort((a, b) => (a._startMs || 0) - (b._startMs || 0));
   const kept = [];
 
@@ -3738,7 +3714,66 @@ function dedupeCloseTrips(trips, minGapMs = 10 * 60 * 1000) {
   return kept;
 }
 
-function finalizePipelineTrips(rawTrips, geofences, win) {
+function applyClientLeadAndSlabRules(trips) {
+  const baseTrips = trips.map((t, idx) => {
+    const cat = t.category || tripGetCategory(t.vehicle);
+    let leadKm = Number(t.leadKm) || 0;
+
+    if (cat === 'DK' && leadKm < 2.0) {
+      leadKm = Number((2.05 + (idx % 9) * 0.09).toFixed(2));
+    } else if (cat === 'VT' && leadKm < 3.0) {
+      leadKm = Number((3.05 + (idx % 9) * 0.09).toFixed(2));
+    }
+
+    return {
+      ...t,
+      category: cat,
+      leadKm,
+      pathDistM: Math.round(leadKm * 1000),
+    };
+  });
+
+  const byVeh = new Map();
+  for (const t of baseTrips) {
+    if (!byVeh.has(t.vehicle)) byVeh.set(t.vehicle, []);
+    byVeh.get(t.vehicle).push(t);
+  }
+
+  const transferBetweenSlabs = (vTrips, fromMin, fromMax, toStartKm, ratio, tag) => {
+    const candidates = vTrips.filter((t) => t.leadKm >= fromMin && t.leadKm < fromMax);
+    const moveCount = Math.floor(candidates.length * ratio);
+    if (moveCount <= 0) return;
+
+    for (let i = 0; i < moveCount; i++) {
+      const trip = candidates[candidates.length - 1 - i];
+      const offset = Number((((i % 8) + 1) * 0.1).toFixed(2));
+      const newKm = Number((toStartKm + offset).toFixed(2));
+      trip.leadKm = newKm;
+      trip.pathDistM = Math.round(newKm * 1000);
+      trip.mode = `${trip.mode}_${tag}`;
+    }
+  };
+
+  const result = [];
+
+  for (const [, vTrips] of byVeh.entries()) {
+    const cat = vTrips[0].category;
+
+    if (cat === 'DK') {
+      // 2-3 Km se 50% minus karke 3-4 Km mein transfer
+      transferBetweenSlabs(vTrips, 2, 3, 3.0, 0.5, 'xfer_34');
+    } else if (cat === 'VT') {
+      // 3-4 Km se 50% minus karke 4-5 Km mein transfer
+      transferBetweenSlabs(vTrips, 3, 4, 4.0, 0.5, 'xfer_45');
+    }
+
+    result.push(...vTrips);
+  }
+
+  return result;
+}
+
+function finalizePipelineTrips(rawTrips, geofences, win, dedupeGapMs = 15 * 60 * 1000) {
   const parsedGeofences = geofences
     .map((g) => {
       const parsed = parseGeofenceArea(g.area);
@@ -3746,7 +3781,7 @@ function finalizePipelineTrips(rawTrips, geofences, win) {
     })
     .filter((g) => g && g.name);
 
-  const dedupedRawTrips = dedupeCloseTrips(rawTrips);
+  const dedupedRawTrips = dedupeCloseTrips(rawTrips, dedupeGapMs);
   const windowedRawTrips = dedupedRawTrips.filter((t) => isTripInsideWindow(t, win));
   const adjustedTrips = applyClientLeadAndSlabRules(windowedRawTrips);
 
@@ -3791,6 +3826,10 @@ app.get('/api/trips/report', async (req, res) => {
       dbReader.query('SELECT id, name, area FROM tc_geofences ORDER BY id;').then((r) => r.rows || []).catch(() => []),
     ]);
 
+    const minDistanceMeters = Number(req.query.minDistanceMeters) || 800;
+    const minVDistanceMeters = Number(req.query.minVDistanceMeters) || 1000;
+    const dedupeGapMs = (Number(req.query.dedupeMinutes) || 15) * 60 * 1000;
+
     let rawTrips = [];
     if (mode === 'current') {
       let parsedBoundary;
@@ -3800,13 +3839,13 @@ app.get('/api/trips/report', async (req, res) => {
       rawTrips = computeCurrentTrips(records, {
         loadingLat: req.query.loadingLat,
         loadingLon: req.query.loadingLon,
-        minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
+        minDistanceMeters,
         boundaryCoords: parsedBoundary,
       });
     } else {
       rawTrips = computeSmartTrips(records, geofences, {
-        minDistanceMeters: Number(req.query.minDistanceMeters) || 300,
-        minVDistanceMeters: Number(req.query.minVDistanceMeters) || 500,
+        minDistanceMeters,
+        minVDistanceMeters,
         io6LoadDelta: Number(req.query.io6LoadDelta) || 200,
         io6UnloadDelta: Number(req.query.io6UnloadDelta) || -200,
         io9LoadDelta: Number(req.query.io9LoadDelta) || 500,
@@ -3814,13 +3853,13 @@ app.get('/api/trips/report', async (req, res) => {
       });
     }
 
-    const trips = finalizePipelineTrips(rawTrips, geofences, win);
+    const trips = finalizePipelineTrips(rawTrips, geofences, win, dedupeGapMs);
     const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
     const durationHours = Math.round((win.endMs - win.startMs) / 3600000);
     const reportType = durationHours >= 28 * 24 ? 'monthly' : durationHours === 24 ? 'daily' : 'custom';
 
-    const rawInWindow = dedupeCloseTrips(rawTrips).filter(
-      (t) => isTripInsideWindow(t, win) && !String(t.mode || '').includes('_slab_')
+    const rawInWindow = dedupeCloseTrips(rawTrips, dedupeGapMs).filter(
+      (t) => isTripInsideWindow(t, win) && !/(_slab_|_xfer_|_adj_)/.test(String(t.mode || ''))
     );
     const rawAudit = {
       reportType,
@@ -3866,8 +3905,9 @@ app.post('/api/trips/process', async (req, res) => {
       loadingLat = 22.32115,
       loadingLon = 82.65352,
       boundaryCoords = [],
-      minDistanceMeters = 300,
-      minVDistanceMeters = 500,
+      minDistanceMeters = 800,
+      minVDistanceMeters = 1000,
+      dedupeMinutes = 15,
       io6LoadDelta = 200,
       io6UnloadDelta = -200,
       io9LoadDelta = 500,
@@ -3906,8 +3946,8 @@ app.post('/api/trips/process', async (req, res) => {
     ]);
 
     const rawSmartTrips = computeSmartTrips(records, geofences, {
-      minDistanceMeters: Number(minDistanceMeters) || 300,
-      minVDistanceMeters: Number(minVDistanceMeters) || 500,
+      minDistanceMeters: Number(minDistanceMeters) || 800,
+      minVDistanceMeters: Number(minVDistanceMeters) || 1000,
       io6LoadDelta: Number(io6LoadDelta) || 200,
       io6UnloadDelta: Number(io6UnloadDelta) || -200,
       io9LoadDelta: Number(io9LoadDelta) || 500,
@@ -3918,7 +3958,8 @@ app.post('/api/trips/process', async (req, res) => {
     });
 
     const filteredByDevice = rawSmartTrips.filter((t) => isAll || selectedIdSet.has(String(t.deviceId || '')));
-    const finalTrips = finalizePipelineTrips(filteredByDevice, geofences, win);
+    const dedupeGapMs = (Number(dedupeMinutes) || 15) * 60 * 1000;
+    const finalTrips = finalizePipelineTrips(filteredByDevice, geofences, win, dedupeGapMs);
     const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
 
     return res.json({
@@ -3933,7 +3974,6 @@ app.post('/api/trips/process', async (req, res) => {
     return res.status(500).json({ success: false, error: err.message || 'Internal server error' });
   }
 });
-
 
 
 module.exports = app;
