@@ -3798,6 +3798,16 @@ function finalizePipelineTrips(rawTrips, geofences, win, dedupeGapMs = 15 * 60 *
     };
   });
 }
+const normalizeVehicleKey = (name) =>
+  String(name || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+
+const formatVehicleLabel = (name) =>
+  String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ');
 
 app.get('/api/trips/report', async (req, res) => {
   try {
