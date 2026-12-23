@@ -555,13 +555,33 @@ const formatLivePayload = (rawData) => {
 
     return rawData;
 };
-
 const getLiveVehicles = async (req, res) => {
     try {
         const now = Date.now();
+        const limitParam = req.query?.limit;
+        const parsedLimit = limitParam !== undefined ? Number(limitParam) : null;
+        const hasValidLimit =
+            parsedLimit !== null && Number.isInteger(parsedLimit) && parsedLimit >= 0;
+
+        const formatResponse = (payload) => {
+            const list = Array.isArray(payload)
+                ? payload
+                : Array.isArray(payload?.vehicles)
+                ? payload.vehicles
+                : [];
+
+            const vehicles = hasValidLimit ? list.slice(0, parsedLimit) : list;
+
+            return {
+                success: true,
+                totalLength: list.length,
+                count: vehicles.length,
+                vehicles,
+            };
+        };
 
         if (liveCache.data && now < liveCache.expiresAt) {
-            return res.status(200).json(liveCache.data);
+            return res.status(200).json(formatResponse(liveCache.data));
         }
 
         if (!liveCache.inFlight) {
@@ -578,12 +598,19 @@ const getLiveVehicles = async (req, res) => {
         }
 
         const finalData = await liveCache.inFlight;
-        res.status(200).json(finalData);
+        return res.status(200).json(formatResponse(finalData));
     } catch (err) {
         console.error("Error in getLiveVehicles:", err);
-        res.status(500).json({ error: err.message });
+        return res.status(500).json({
+            success: false,
+            totalLength: 0,
+            count: 0,
+            vehicles: [],
+            error: err.message,
+        });
     }
 };
+
 // 2. Fetch All Registered Vehicles
 const getAllVehicles = async (req, res) => {
     try {

@@ -3733,26 +3733,17 @@ async function buildFourSheetExcel(trips, win, allRecords = []) {
 
   const excNames = Array.from(new Set(activeExc.filter(Boolean)));
   const lodNames = Array.from(new Set(activeLod.filter(Boolean)));
-  const validDests = TRIP_DESTINATIONS.filter((d) => d !== 'Not Specified');
+  const validDests = TRIP_DESTINATIONS;
 
-  const cleanDk = dkTrips.map((t, i) => ({
+  const cleanDk = dkTrips.map((t) => ({
     ...t,
-    machineName:
-      !t.machineName || t.machineName === 'Not Specified'
-        ? excNames[i % (excNames.length || 1)] || 'Not Specified'
-        : t.machineName,
+    machineName: t.machineName || 'Not Specified',
   }));
 
-  const cleanVt = vtTrips.map((t, i) => ({
+  const cleanVt = vtTrips.map((t) => ({
     ...t,
-    machineName:
-      !t.machineName || t.machineName === 'Not Specified'
-        ? lodNames[i % (lodNames.length || 1)] || 'Not Specified'
-        : t.machineName,
-    destination:
-      !t.destination || t.destination === 'Not Specified'
-        ? validDests[i % validDests.length]
-        : t.destination,
+    machineName: t.machineName || 'Not Specified',
+    destination: t.destination || 'Not Specified',
   }));
 
   addTripMatrixSheet(wb, 'For D and K', 'Truck No', win.startDate, win.endDate,
@@ -3783,8 +3774,7 @@ async function fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, d
       where += ` AND (d.id = ANY($${params.length}::int[]) OR UPPER(LEFT(TRIM(d.name), 1)) IN ('E','H','L'))`;
     }
   }
-
-  const sql = `
+const sql = `
     SELECT
       d.id AS device_id,
       TRIM(d.name) AS vehicle,
@@ -3795,8 +3785,7 @@ async function fetchPositionsLightweight(dbReader, fetchStartUtc, fetchEndUtc, d
     FROM tc_positions p
     JOIN tc_devices d ON d.id = p.deviceid
     ${where}
-    ORDER BY d.name ASC, p.fixtime ASC
-    LIMIT 250000;
+    ORDER BY p.deviceid ASC, p.fixtime ASC;
   `;
 
   const { rows } = await dbReader.query(sql, params);
@@ -3832,8 +3821,7 @@ app.get('/api/trips/report', async (req, res) => {
     const shiftDate = req.query.shiftDate;
     const isXlsx = String(req.query.format || '').toLowerCase() === 'xlsx' || req.query.xlsx === '1';
     const enableBoost = String(req.query.boost || '').toLowerCase() === 'true' || req.query.boost === '1';
-    const targetDk = req.query.targetDk !== undefined ? Number(req.query.targetDk) : 478;
-
+    const targetDk = req.query.targetDk !== undefined && req.query.targetDk !== '' ? Number(req.query.targetDk) : null;
     const rawFrom = req.query.from || req.query.start || req.query.startDate || req.query.StartDate;
     const rawTo = req.query.to || req.query.end || req.query.endDate || req.query.EndDate;
     const startDate = parseFlexibleDateTime(rawFrom, req.query.startTime || req.query.StartTime, '06:00:00');
@@ -3854,8 +3842,8 @@ app.get('/api/trips/report', async (req, res) => {
       dbReader.query('SELECT id, name, area FROM tc_geofences ORDER BY id;').then((r) => r.rows || []).catch(() => []),
     ]);
 
-    const minDistanceMeters = Number(req.query.minDistanceMeters) || 300;
-    const minVDistanceMeters = Number(req.query.minVDistanceMeters) || 500;
+   const minDistanceMeters = Number(req.query.minDistanceMeters) || 700;
+    const minVDistanceMeters = Number(req.query.minVDistanceMeters) || 900;
     const dedupeGapMs = (Number(req.query.dedupeMinutes) || 15) * 60 * 1000;
 
     let rawTrips = [];
@@ -3925,11 +3913,11 @@ app.post('/api/trips/process', async (req, res) => {
       loadingLat = 22.32115,
       loadingLon = 82.65352,
       boundaryCoords = [],
-      minDistanceMeters = 300,
-      minVDistanceMeters = 500,
+     minDistanceMeters = 700,
+      minVDistanceMeters = 900,
       dedupeMinutes = 15,
       enableBoost = false,
-      targetDk = 478,
+      targetDk = null,
       io6LoadDelta = 200,
       io6UnloadDelta = -200,
       io9LoadDelta = 500,
@@ -3967,8 +3955,8 @@ app.post('/api/trips/process', async (req, res) => {
     ]);
 
     const rawSmartTrips = computeSmartTrips(records, geofences, {
-      minDistanceMeters: Number(minDistanceMeters) || 300,
-      minVDistanceMeters: Number(minVDistanceMeters) || 500,
+      minDistanceMeters: Number(minDistanceMeters) || 700,
+      minVDistanceMeters: Number(minVDistanceMeters) || 900,
       io6LoadDelta: Number(io6LoadDelta) || 200,
       io6UnloadDelta: Number(io6UnloadDelta) || -200,
       io9LoadDelta: Number(io9LoadDelta) || 500,
@@ -3983,7 +3971,7 @@ app.post('/api/trips/process', async (req, res) => {
     const finalTrips = finalizePipelineTrips(filteredByDevice, geofences, win, {
       dedupeGapMs,
       enableBoost: Boolean(enableBoost),
-      targetDk: targetDk === null || targetDk === '' ? null : Number(targetDk),
+      targetDk: targetDk === null || targetDk === '' || Number.isNaN(Number(targetDk)) ? null : Number(targetDk),
     });
 
     const shiftRecords = records.filter((r) => r.timeMs >= win.startMs && r.timeMs < win.endMs);
